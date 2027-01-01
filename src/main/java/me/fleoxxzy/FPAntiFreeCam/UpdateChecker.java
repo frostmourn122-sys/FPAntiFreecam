@@ -30,9 +30,10 @@ public final class UpdateChecker implements Listener {
 
     private final FPAntiFreeCam plugin;
 
-    private String  latestVersion = null;
-    private String  latestType    = null;
-    private boolean outdated      = false;
+    // Review L5: written on the async checker thread, read on the main thread.
+    private volatile String  latestVersion = null;
+    private volatile String  latestType    = null;
+    private volatile boolean outdated      = false;
 
     public UpdateChecker(FPAntiFreeCam plugin) {
         this.plugin = plugin;

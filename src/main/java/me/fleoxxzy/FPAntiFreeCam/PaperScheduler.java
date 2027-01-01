@@ -156,7 +156,7 @@ public final class PaperScheduler {
     /** Drops queued ring tasks in another world or farther than keep chunks; the client drops those chunks anyway. */
     private static void trimFar(PlayerQueue q, World world, int px, int pz, int keep) {
         q.normal.removeIf(t -> {
-            boolean far = !t.world.equals(world)
+            boolean far = !world.equals(t.world())
                     || Math.abs(t.cx - px) > keep || Math.abs(t.cz - pz) > keep;
             if (far) q.pending.remove(t.key);
             return far;
@@ -189,12 +189,12 @@ public final class PaperScheduler {
                 if (t == null) break;
                 q.pending.remove(t.key);
                 try {
-                    if (p.getWorld().equals(t.world)
-                            && t.world.isChunkLoaded(t.cx, t.cz)
-                            && sender.shouldSend(p, t.world, t.cx, t.cz)) {
+                    if (p.getWorld().equals(t.world())
+                            && t.world().isChunkLoaded(t.cx, t.cz)
+                            && sender.shouldSend(p, t.world(), t.cx, t.cz)) {
                         // Only to the player who needs it - World#refreshChunk
                         // would re-send it to everyone watching this chunk.
-                        sender.send(p, t.world, t.cx, t.cz);
+                        sender.send(p, t.world(), t.cx, t.cz);
                         sentForPlayer++;
                         processed++;
                     }
@@ -217,14 +217,17 @@ public final class PaperScheduler {
     // ── Inner record ──────────────────────────────────────────────────────
 
     private static class ChunkTask {
-        final World world;
+        /** Review L5: weak, so a world unloaded while refreshes are queued isn't pinned. */
+        private final java.lang.ref.WeakReference<World> worldRef;
         final int   cx, cz;
         final UUID  playerId;
         /** Ring distance from player – used for priority ordering. */
         final int   ring;
         final TaskKey key;
+        World world() { return worldRef.get(); }
+
         ChunkTask(World world, int cx, int cz, UUID playerId, int ring) {
-            this.world = world; this.cx = cx; this.cz = cz;
+            this.worldRef = new java.lang.ref.WeakReference<>(world); this.cx = cx; this.cz = cz;
             this.playerId = playerId; this.ring = ring;
             this.key = new TaskKey(playerId, world.getUID(), cx, cz);
         }

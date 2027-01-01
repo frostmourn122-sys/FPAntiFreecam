@@ -182,7 +182,7 @@ public final class FoliaScheduler {
             ChunkTask t = q.poll();
             if (t == null) break;
             q.pending.remove(t.key);
-            if (!sender.shouldSend(player, t.world, t.cx, t.cz)) continue;
+            if (t.world() == null || !sender.shouldSend(player, t.world(), t.cx, t.cz)) continue;
             try {
                 sendOne(player, t);
                 sent++;
@@ -205,26 +205,29 @@ public final class FoliaScheduler {
 
     private void sendOne(Player player, ChunkTask t) {
         // PERF: chunk-coordinate ownership check; a Location only for the rare hand-off.
-        if (PlatformUtil.isOwnedByCurrentRegion(t.world, t.cx, t.cz)) {
-            sender.send(player, t.world, t.cx, t.cz);
+        if (PlatformUtil.isOwnedByCurrentRegion(t.world(), t.cx, t.cz)) {
+            sender.send(player, t.world(), t.cx, t.cz);
         } else {
             // Rare: chunk is loaded by this player but sits in a different
             // region. Read it on its owning thread; the packet still only
             // goes to this player.
-            Location chunkLoc = new Location(t.world, t.cx << 4, 0, t.cz << 4);
-            PlatformUtil.runTask(plugin, chunkLoc, () -> sender.send(player, t.world, t.cx, t.cz));
+            Location chunkLoc = new Location(t.world(), t.cx << 4, 0, t.cz << 4);
+            PlatformUtil.runTask(plugin, chunkLoc, () -> sender.send(player, t.world(), t.cx, t.cz));
         }
     }
 
     // ── Inner record ──────────────────────────────────────────────────────
 
     private static final class ChunkTask {
-        final World world;
+        /** Review L5: weak, so a world unloaded while refreshes are queued isn't pinned. */
+        private final java.lang.ref.WeakReference<World> worldRef;
         final int   cx, cz;
         final long  key;
 
+        World world() { return worldRef.get(); }
+
         ChunkTask(World world, int cx, int cz, long key) {
-            this.world = world;
+            this.worldRef = new java.lang.ref.WeakReference<>(world);
             this.cx    = cx;
             this.cz    = cz;
             this.key   = key;
