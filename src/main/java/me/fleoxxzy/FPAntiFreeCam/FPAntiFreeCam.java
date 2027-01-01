@@ -274,7 +274,10 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
      */
     private final Map<UUID, Long> smartFillLastChunkKey    = new ConcurrentHashMap<>();
     private final Map<UUID, Long> smartFillRefreshCooldown = new ConcurrentHashMap<>();
-    private static final long SMART_FILL_REFRESH_COOLDOWN_MS = 1000L;
+    // S51: 500 ms (was 1 s). Small reveals go as block changes now (S50) and
+    // chunk re-sends are time-capped per tick by the schedulers, so reveals
+    // can follow a flying player more closely.
+    private static final long SMART_FILL_REFRESH_COOLDOWN_MS = 500L;
     private Object smartFillProximityTask;
     private Object smartFillSightTask;
 

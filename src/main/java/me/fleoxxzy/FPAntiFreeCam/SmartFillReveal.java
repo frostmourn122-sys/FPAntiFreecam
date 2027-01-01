@@ -104,6 +104,12 @@ public final class SmartFillReveal implements Listener {
     private static final int FILL_MOVE_THRESHOLD_SQ = 2 * 2;
     /** S48: same, for a partial fill (ran out of budget). Costly to redo, so a bit further. */
     private static final int PARTIAL_MOVE_THRESHOLD_SQ = 4 * 4;
+    /** S51: above this eye speed (blocks/s, sprinting is ~5.6) the re-fill distance scales with speed. */
+    private static final double FAST_SPEED_BPS = 7.0;
+    /** S51: re-fill after this much travel time when moving fast. */
+    private static final double FAST_MOVE_SECONDS = 0.4;
+    /** S51: cap on the speed-scaled re-fill distance, blocks. */
+    private static final int FAST_MAX_MOVE = 8;
     /** S48: a fill that met an unreadable chunk runs again after this long. */
     private static final long UNREAD_RETRY_MS = 500L;
     /**
@@ -192,6 +198,8 @@ public final class SmartFillReveal implements Listener {
         volatile boolean deferred;
         /** Bumped on every new fill or sight snapshot (proximity refresh trigger). */
         volatile int version;
+        /** S51: eye speed between the last two fills, blocks per second (player's thread). */
+        double speed;
     }
 
     private final Map<UUID, State> states = new ConcurrentHashMap<>();
@@ -371,6 +379,15 @@ public final class SmartFillReveal implements Listener {
             // S48: a partial fill (huge cavern) is costly to redo, so it is
             // kept until the player moved 4 blocks instead of 2.
             int moveSq = prev.partial ? PARTIAL_MOVE_THRESHOLD_SQ : FILL_MOVE_THRESHOLD_SQ;
+            // S51: flying fast (creative, elytra) re-filled on every pass for
+            // little gain, since each fill already reaches reveal-radius
+            // ahead. Past walking speed the threshold grows with speed
+            // (0.4 s of travel), up to 8 blocks.
+            // Only while the last fill is recent, so slowing down restores the 2-block step.
+            if (s.speed > FAST_SPEED_BPS && now - prev.computedAt < 1_000L) {
+                int t = (int) Math.min(FAST_MAX_MOVE, Math.ceil(s.speed * FAST_MOVE_SECONDS));
+                moveSq = Math.max(moveSq, t * t);
+            }
             boolean fresh = mx * mx + my * my + mz * mz < moveSq && now - prev.computedAt < SIGHT_MAX_AGE_MS;
             // S48: chunks it couldn't read stay masked; look again once they may have loaded.
             if (fresh && !prev.unreadChunks.isEmpty() && now - prev.computedAt >= UNREAD_RETRY_MS) fresh = false;
@@ -416,6 +433,12 @@ public final class SmartFillReveal implements Listener {
             return;
         } finally {
             budget[1] += System.nanoTime() - fillStart;
+        }
+        if (prev != null && prev.worldId.equals(world.getUID()) && now > prev.computedAt) {
+            double dx = ex - prev.ox, dy = ey - prev.oy, dz = ez - prev.oz;
+            s.speed = Math.sqrt(dx * dx + dy * dy + dz * dz) * 1000.0 / (now - prev.computedAt);
+        } else {
+            s.speed = 0;
         }
         synchronized (s) {
             s.fill = next;
