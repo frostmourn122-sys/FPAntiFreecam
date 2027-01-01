@@ -1355,6 +1355,10 @@ public final class EntityHider implements Listener {
 
     /** An entity left the world (Paper EntityRemoveFromWorldEvent). Any thread. */
     public void onEntityRemoved(int entityId, UUID uuid) {
+        // Review M7: this ran over every viewer for every entity that left the world
+        // (items, arrows, XP). With entity hiding off nothing is tracked or hidden;
+        // leftover timers expire in periodicCleanup().
+        if (!hidingActive || views.isEmpty()) return;
         for (View v : views.values()) {
             Tracked t = v.tracked.get(entityId);
             if (t != null && t.uuid.equals(uuid)) forget(v, t);
