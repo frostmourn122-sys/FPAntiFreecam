@@ -1175,10 +1175,18 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         // halved and spread out. The lead box covers the extra delay.
         int[] pass = { 0 };
         Runnable check = () -> {
-            int phase = pass[0]++ & 1;
+            int passNo = pass[0]++;
+            int phase = passNo & 1;
             int index = 0;
+            raycastPassId.set(passNo);
             if (smartFillReveal != null) smartFillReveal.newPass();
-            for (Player p : Bukkit.getOnlinePlayers()) {
+            // Review C2: start at a different player each pass, so when the
+            // raycast budget runs out it is never the same players who wait.
+            java.util.List<Player> online = new java.util.ArrayList<>(Bukkit.getOnlinePlayers());
+            int n = online.size();
+            int start = n == 0 ? 0 : Math.floorMod(passNo * 7, n);
+            for (int i = 0; i < n; i++) {
+                Player p = online.get((start + i) % n);
                 boolean entitiesNow = entities && (index++ & 1) == phase;
                 boolean freecam = (raycastEnabled || feedLookCone)
                         && isWorldProtected(p.getWorld().getName()) && !hasBypassThrottled(p);
@@ -1202,6 +1210,28 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         raycastTask = PlatformUtil.runTaskTimer(this, check, 5L, 5L);
     }
 
+    /**
+     * Review C2: the entity line-of-sight and Anti-Xray checks each had their
+     * own per-player budget, so the total per pass grew with the player count.
+     * This caps their combined time per pass, per thread (Folia: per region
+     * thread). Players over the budget are checked on the next pass; the
+     * start player rotates every pass.
+     */
+    private static final long RAYCAST_BUDGET_NANOS_PER_PASS = 8_000_000L;
+    private final java.util.concurrent.atomic.AtomicInteger raycastPassId = new java.util.concurrent.atomic.AtomicInteger();
+    private final ThreadLocal<long[]> raycastBudget = ThreadLocal.withInitial(() -> new long[] {-1L, 0L});
+
+    private boolean raycastBudgetLeft() {
+        long[] b = raycastBudget.get();
+        int passNo = raycastPassId.get();
+        if (b[0] != passNo) { b[0] = passNo; b[1] = 0L; }
+        return b[1] < RAYCAST_BUDGET_NANOS_PER_PASS;
+    }
+
+    private void chargeRaycastBudget(long startNanos) {
+        raycastBudget.get()[1] += System.nanoTime() - startNanos;
+    }
+
     private void runPlayerRaycasts(Player p, boolean freecam, boolean xray, boolean entities) {
         if (freecam) {
             retryPendingRefresh(p);
@@ -1215,25 +1245,31 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         } else if (terrainProtection.isProtected(p.getUniqueId())) {
             terrainProtection.clear(p, true); // bypass gained or world no longer protected
         }
-        if (entities && entityHider != null) {
+        if (entities && entityHider != null && raycastBudgetLeft()) {
             // Keeps fpantifreecam.bypass.entities current in every world
             // (all bypass flags at most once a second).
             hasBypassThrottled(p);
+            long t0 = System.nanoTime();
             try {
                 entityHider.check(p);
             } catch (Exception e) {
                 dbg("EntityHider check failed for " + p.getName() + ": " + e.getMessage());
+            } finally {
+                chargeRaycastBudget(t0);
             }
         }
-        if (xray && antiXrayReveal != null) {
+        if (xray && antiXrayReveal != null && raycastBudgetLeft()) {
             // Keeps fpantifreecam.bypass.xray current on permission changes.
             // hasBypass() only runs here for protected worlds, and a player with
             // a freecam bypass skips it entirely, so always refresh (at most once a second).
             hasBypassThrottled(p);
+            long t0 = System.nanoTime();
             try {
                 antiXrayReveal.check(p);
             } catch (Exception e) {
                 dbg("Anti-Xray check failed for " + p.getName() + ": " + e.getMessage());
+            } finally {
+                chargeRaycastBudget(t0);
             }
         }
     }
