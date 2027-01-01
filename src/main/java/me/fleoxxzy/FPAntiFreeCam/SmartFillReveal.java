@@ -882,8 +882,29 @@ public final class SmartFillReveal implements Listener {
                 return Collections.emptySet();
             }
         }
+        // S52: hard time cap per thread and tick for sight sweeps, so many
+        // players moving at once (or one flying through a huge cavern) can't
+        // stack sweeps into one tick. Over the cap: this player's sweep
+        // waits for the next run (sightDirty keeps it queued).
+        long[] sb = sightTickBudget.get();
+        long nowNs = System.nanoTime();
+        if (nowNs - sb[0] >= 50_000_000L) { sb[0] = nowNs; sb[1] = 0L; }
+        if (sb[1] >= SIGHT_BUDGET_NANOS_PER_TICK) { s.sightDirty = true; return Collections.emptySet(); }
         s.sightDirty = false;
+        try {
+            return sweep(player, s, world, eye, ex, ey, ez, look, now, prev);
+        } finally {
+            sb[1] += System.nanoTime() - nowNs;
+        }
+    }
 
+    /** S52: sight sweep time per thread per tick (50 ms window). */
+    private static final long SIGHT_BUDGET_NANOS_PER_TICK = 3_000_000L;
+    /** S52: per thread {window start, nanos used}. */
+    private final ThreadLocal<long[]> sightTickBudget = ThreadLocal.withInitial(() -> new long[] {0L, 0L});
+
+    private Set<Long> sweep(Player player, State s, World world, Location eye, int ex, int ey, int ez,
+                            Vector look, long now, Sight prev) {
         int maxDist = sightMaxDistanceCap;
         if (sightFollowRenderDistance) maxDist = Math.min(maxDist, PlatformUtil.viewDistance(player) * 16);
         maxDist = Math.max(maxDist, revealRadius);
