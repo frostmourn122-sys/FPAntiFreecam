@@ -1888,7 +1888,34 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
     // NEW: first line-of-sight entity check right after a respawn.
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerRespawn(org.bukkit.event.player.PlayerRespawnEvent event) {
-        if (entityHider != null) entityHider.updateFor(event.getPlayer());
+        Player player = event.getPlayer();
+        if (entityHider != null) entityHider.updateFor(player);
+        // Review M1: a respawn in another world is handled by
+        // onPlayerChangedWorld. A respawn in the same world used to keep the
+        // state, terrain protection and sight of the death spot, though the
+        // client dropped every chunk (RESPAWN) and is now somewhere else.
+        Location to = event.getRespawnLocation();
+        if (to == null || to.getWorld() == null || !to.getWorld().equals(player.getWorld())) return;
+        // Set now, from the respawn point, so the chunks sent with the respawn
+        // are already masked for where the player will be.
+        if (isWorldProtected(to.getWorld().getName())) {
+            playerHiddenState.put(player.getUniqueId(), !hasBypass(player) && to.getY() >= protectionY);
+        }
+        PlatformUtil.runForEntityLater(this, player, () -> {
+            if (!player.isOnline()) return;
+            UUID id = player.getUniqueId();
+            if (smartFillReveal != null) smartFillReveal.clearSight(id);
+            forgetTerrainProtection(id);
+            terrainProtection.startCheck(player);
+            if (antiXrayEngine != null) antiXrayEngine.cleanupPlayer(id);
+            hasBypass(player);
+            if (entityHider != null) entityHider.updateFor(player);
+            if (isWorldProtected(player.getWorld().getName())) {
+                handlePlayerInitialState(player, true, true);
+            } else if (playerHiddenState.remove(id) != null) {
+                refreshFullView(player);
+            }
+        }, null, 1L);
     }
 
     @EventHandler
@@ -1919,7 +1946,7 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
     }
 
     // Duplicate onPlayerGameModeChange removed. Replaced by onGameModeChange (MONITOR) below.
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerTeleport(PlayerTeleportEvent event) {
         Player player = event.getPlayer();
         if (internallyTeleporting.contains(player.getUniqueId())) return;
@@ -1981,91 +2008,25 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
 
         if (oldHidden == newHidden) return;
 
-        // BUGFIX (vehicles): the teleport below is cancelled and redone
-        // without the original flags. Bukkit refuses to teleport a player
-        // carrying passengers that way, and kicks one riding a vehicle off it,
-        // so those teleports failed or lost the vehicle. For them the state
-        // is set now and the view refreshed once the teleport is done.
-        if (player.isInsideVehicle() || !player.getPassengers().isEmpty()) {
-            boolean chunksSame = chunksIgnoreHiddenState(player);
-            raycastDeactivationPending.remove(id);
-            playerHiddenState.put(id, newHidden);
-            PlatformUtil.runForEntityLater(this, player, () -> {
-                if (!player.isOnline()) return;
-                if (entityHider != null) entityHider.updateFor(player);
-                refreshAfterStateChange(player, newHidden, chunksSame);
-            }, null, 1L);
-            return;
-        }
-
-        if (!newHidden) {
-            event.setCancelled(true);
-            final var dest = to;
-            final Location teleportFrom = event.getFrom().clone();
-            PlatformUtil.runForEntity(this, player, () -> {
-                if (!player.isOnline()) return;
-                playerHiddenState.put(id, false);
-                internallyTeleporting.add(id);
-                // BUGFIX: Folia forbids the blocking teleport() call from a region-scheduled
-                // task ("Must use teleportAsync while in region threading"). teleportAsync()
-                // is safe on every platform (Spigot/Paper resolve it synchronously).
-                // BUGFIX (Folia): this and the follow-up run on the player's own
-                // scheduler. The teleport was cancelled, so the player is still at
-                // the old spot; a task bound to the destination ran on the wrong
-                // region thread.
-                PlatformUtil.teleport(player, dest).whenComplete((success, throwable) ->
-                        PlatformUtil.runForEntity(this, player, () -> {
-                            internallyTeleporting.remove(id);
-                            if (throwable != null) {
-                                getLogger().warning("[FPAntiFreeCam] teleportAsync failed for "
-                                        + player.getName() + ": " + throwable.getMessage());
-                                return;
-                            }
-                            if (Boolean.FALSE.equals(success)) {
-                                dbg("teleportAsync reported failure (cancelled?) for " + player.getName());
-                                return;
-                            }
-                            if (!player.isOnline()) return;
-                            // BUGFIX: entityHider.updateFor() reads the player's CURRENT
-                            // location to decide which entities to hide/show. It used to be
-                            // called before teleportAsync() even started, so it scanned
-                            // entities around the OLD position instead of the destination —
-                            // meaning entities near a teleport target were never touched.
-                            // It also used to be skipped entirely on this (disarm) branch.
-                            if (entityHider != null) entityHider.updateFor(player);
-                            refreshAfterTeleport(player, teleportFrom);
-                        }));
-            });
-        } else {
-            event.setCancelled(true);
-            final var dest = to;
-            final Location teleportFrom = event.getFrom().clone();
-            PlatformUtil.runForEntity(this, player, () -> {
-                if (!player.isOnline()) return;
-                playerHiddenState.put(id, true);
-                internallyTeleporting.add(id);
-                // BUGFIX: see comment above – use teleportAsync() on Folia-safe path.
-                PlatformUtil.teleport(player, dest).whenComplete((success, throwable) ->
-                        PlatformUtil.runForEntity(this, player, () -> {
-                            internallyTeleporting.remove(id);
-                            if (throwable != null) {
-                                getLogger().warning("[FPAntiFreeCam] teleportAsync failed for "
-                                        + player.getName() + ": " + throwable.getMessage());
-                                return;
-                            }
-                            if (Boolean.FALSE.equals(success)) {
-                                dbg("teleportAsync reported failure (cancelled?) for " + player.getName());
-                                return;
-                            }
-                            if (!player.isOnline()) return;
-                            // BUGFIX: see comment in the disarm branch above — updateFor()
-                            // must run after the teleport actually lands, not before, or it
-                            // hides entities near the wrong (pre-teleport) location.
-                            if (entityHider != null) entityHider.updateFor(player);
-                            refreshAfterTeleport(player, teleportFrom);
-                        }));
-            });
-        }
+        // Review H1: the teleport is no longer cancelled and redone a tick
+        // later. That lost the cause and flags, broke vehicles and passengers,
+        // raced other plugins' teleports, and let an anticheat setback be
+        // replaced by our own teleport. This runs at MONITOR, after every other
+        // plugin had its say and before the move happens, so the new state is in
+        // place before any chunk of the destination goes out. The view is
+        // refreshed once the player has landed.
+        boolean chunksSame = chunksIgnoreHiddenState(player);
+        raycastDeactivationPending.remove(id);
+        playerHiddenState.put(id, newHidden);
+        final Location teleportFrom = from.clone();
+        final boolean vehicle = player.isInsideVehicle() || !player.getPassengers().isEmpty();
+        PlatformUtil.runForEntityLater(this, player, () -> {
+            if (!player.isOnline()) return;
+            // After the move, so it scans entities around the destination.
+            if (entityHider != null) entityHider.updateFor(player);
+            if (vehicle) refreshAfterStateChange(player, newHidden, chunksSame);
+            else refreshAfterTeleport(player, teleportFrom);
+        }, null, 1L);
     }
 
     /**
