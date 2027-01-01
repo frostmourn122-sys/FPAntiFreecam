@@ -88,6 +88,8 @@ public final class SmartFillReveal implements Listener {
     private static final double SIGHT_TURN_COS = Math.cos(Math.toRadians(30));
     /** Rays mark sub-cells up to this distance, whole sections beyond it. */
     private static final double SIGHT_SUBCELL_DISTANCE = 48.0;
+    /** S48b: past this, sight sub-cells are padded by two sub-cells instead of one. */
+    private static final double SIGHT_WIDE_PAD_DISTANCE = 32.0;
 
     // ── Connected-air flood fill ─────────────────────────────────────────
     /** Cells read per flood fill. Past this the fill keeps what it reached (partial). */
@@ -876,6 +878,10 @@ public final class SmartFillReveal implements Listener {
         double ox = eye.getX(), oy = eye.getY(), oz = eye.getZ();
 
         LongSet raw = new LongSet(2048);
+        // S48b: rays past 32 blocks are farther apart than one sub-cell of
+        // padding covers, which left masked patches on far cavern walls.
+        // Those sub-cells get two sub-cells of padding.
+        LongSet rawFar = new LongSet(1024);
         LongSet far = new LongSet(256);
         long[] last = { Long.MIN_VALUE, Long.MIN_VALUE };
         int[] budget = { sightBudget };
@@ -892,7 +898,7 @@ public final class SmartFillReveal implements Listener {
                             // The cell a ray stops in is the surface the player sees: recorded too.
                             if (t <= SIGHT_SUBCELL_DISTANCE) {
                                 long k = subKey(x >> 2, y >> 2, z >> 2);
-                                if (k != last[0]) { raw.add(k); last[0] = k; }
+                                if (k != last[0]) { (t <= SIGHT_WIDE_PAD_DISTANCE ? raw : rawFar).add(k); last[0] = k; }
                             } else {
                                 long k = sectionKey(x >> 4, y >> 4, z >> 4);
                                 if (k != last[1]) { far.add(k); last[1] = k; }
@@ -907,16 +913,19 @@ public final class SmartFillReveal implements Listener {
         }
 
         // Pad by one sub-cell: neighbouring rays are up to ~2 blocks apart at 48.
-        LongSet near = new LongSet(Math.max(64, raw.size() * 8));
+        LongSet near = new LongSet(Math.max(64, raw.size() * 8 + rawFar.size() * 27));
         final int ceilSub = ceilingY >> 2;
-        raw.forEach(k -> {
-            int sx = subX(k), sy = subY(k), sz = subZ(k);
-            for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) for (int c = -1; c <= 1; c++) {
-                if (sy + b > ceilSub && (cover == null
-                        || sy + b > cover.chunkTop((sx + a) << 2, (sz + c) << 2) >> 2)) continue;
-                near.add(subKey(sx + a, sy + b, sz + c));
-            }
-        });
+        for (int pass = 0; pass < 2; pass++) {
+            final int pad = pass == 0 ? 1 : 2;
+            (pass == 0 ? raw : rawFar).forEach(k -> {
+                int sx = subX(k), sy = subY(k), sz = subZ(k);
+                for (int a = -pad; a <= pad; a++) for (int b = -pad; b <= pad; b++) for (int c = -pad; c <= pad; c++) {
+                    if (sy + b > ceilSub && (cover == null
+                            || sy + b > cover.chunkTop((sx + a) << 2, (sz + c) << 2) >> 2)) continue;
+                    near.add(subKey(sx + a, sy + b, sz + c));
+                }
+            });
+        }
 
         Sight next = new Sight(near, far, world.getUID(), ex, ey, ez,
                 look.getX(), look.getY(), look.getZ(), budgetHit, now);
@@ -950,12 +959,14 @@ public final class SmartFillReveal implements Listener {
 
     /**
      * Evenly spread unit directions (Fibonacci sphere) as a flat xyz array.
-     * The count scales with distance so neighbouring rays are at most ~13
+     * The count scales with distance so neighbouring rays are at most ~9
      * blocks apart at the far end, i.e. no section is skipped between rays.
      */
     private double[] directionsFor(int maxDist) {
         return directionCache.computeIfAbsent(maxDist, d -> {
-            int n = (int) Math.round(4 * Math.PI * d * d / 256.0 * 1.5);
+            // S48b: twice as dense as before (about 600 rays at 64 blocks);
+            // rays are cast look-first, so the budget still caps the cost.
+            int n = (int) Math.round(4 * Math.PI * d * d / 256.0 * 3.0);
             n = Math.max(256, Math.min(4096, n));
             double[] out = new double[n * 3];
             double golden = Math.PI * (3 - Math.sqrt(5));

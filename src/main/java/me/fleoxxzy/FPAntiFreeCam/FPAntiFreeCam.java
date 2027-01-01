@@ -1611,7 +1611,9 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
                 }
             }
         };
-        smartFillSightTask = PlatformUtil.runTaskTimer(this, check, 20L, 20L);
+        // S48b: twice a second (was once). A sweep only re-runs after moving
+        // 2 blocks or turning, so standing still costs nothing extra.
+        smartFillSightTask = PlatformUtil.runTaskTimer(this, check, 10L, 10L);
     }
 
     private void runSmartFillSight(Player player) {
