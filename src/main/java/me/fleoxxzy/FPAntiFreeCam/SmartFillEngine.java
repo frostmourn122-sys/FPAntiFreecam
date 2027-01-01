@@ -925,6 +925,23 @@ public final class SmartFillEngine {
         worldCaches.clear();
     }
 
+    /**
+     * Drop one column's palette when the server unloads its chunk (review C3).
+     * No client can still hold an unloaded chunk, so the keepReveal invariant
+     * ("other players may still have the old masking") no longer applies.
+     */
+    public void evictColumn(String worldName, int chunkX, int chunkZ) {
+        ConcurrentHashMap<Long, ColumnPalette> cache = worldCaches.get(worldName);
+        if (cache == null) return;
+        cache.remove(chunkColumnKey(chunkX, chunkZ));
+        if (cache.isEmpty()) worldCaches.remove(worldName, cache);
+    }
+
+    /** Drop every palette of a world (world unload / reload, review C3). */
+    public void clearWorld(String worldName) {
+        if (worldName != null) worldCaches.remove(worldName);
+    }
+
     /** Total cached palettes across all worlds (for /fpac stats). */
     public int getCacheSize() {
         int total = 0;
