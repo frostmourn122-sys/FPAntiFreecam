@@ -1542,10 +1542,11 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
             int pcz = loc.getBlockZ() >> 4;
             // PERF: the position read above, not a new one for each column.
             int pbx = loc.getBlockX(), pby = loc.getBlockY(), pbz = loc.getBlockZ();
+            int[] patchBudget = { PATCH_BUDGET_BLOCKS };
             for (int cx = pcx - chunkRadius; cx <= pcx + chunkRadius; cx++) {
                 for (int cz = pcz - chunkRadius; cz <= pcz + chunkRadius; cz++) {
                     if (chunkListener.shouldRefreshForReveal(player, cx, cz, pbx, pby, pbz)
-                            && !patchedNearPlayer(player, cx, cz, pcx, pcz, pbx, pby, pbz)) {
+                            && !patchedNearPlayer(player, cx, cz, pcx, pcz, pbx, pby, pbz, patchBudget)) {
                         toRefresh.add(((long) cx << 32) | (cz & 0xFFFFFFFFL));
                     }
                 }
@@ -1570,10 +1571,27 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
      * block changes, never as a full chunk re-send, which anticheats set back
      * on. False: re-send the chunk as before. Player's thread.
      */
-    private boolean patchedNearPlayer(Player player, int cx, int cz, int pcx, int pcz, int pbx, int pby, int pbz) {
-        return Math.abs(cx - pcx) <= 1 && Math.abs(cz - pcz) <= 1
-                && chunkListener.patchRevealedCells(player, cx, cz, pbx, pby, pbz);
+    private boolean patchedNearPlayer(Player player, int cx, int cz, int pcx, int pcz, int pbx, int pby, int pbz,
+                                      int[] budget) {
+        if (Math.abs(cx - pcx) <= 1 && Math.abs(cz - pcz) <= 1) {
+            return chunkListener.patchRevealedCells(player, cx, cz, pbx, pby, pbz);
+        }
+        // S50: farther out, a small reveal (cave entry, a corner) goes as
+        // block changes too instead of re-sending the whole chunk, which the
+        // client rebuilds and shows as the area reloading. Big reveals and a
+        // spent budget keep the full re-send (one packet, less CPU).
+        if (isBedrockPlayer(player) || budget[0] <= 0) return false;
+        int sent = chunkListener.patchRevealedCells(player, cx, cz, pbx, pby, pbz,
+                Math.min(PATCH_MAX_BLOCKS_PER_CHUNK, budget[0]));
+        if (sent < 0) return false;
+        budget[0] -= Math.max(1, sent);
+        return true;
     }
+
+    /** S50: at most this many block changes patch one far chunk; more and it is re-sent. */
+    private static final int PATCH_MAX_BLOCKS_PER_CHUNK = 1024;
+    /** S50: block changes per refresh pass and player before falling back to re-sends. */
+    private static final int PATCH_BUDGET_BLOCKS = 4096;
 
     // ── Terrain protection (NEW) ──────────────────────────────────────────
     // Lives in TerrainProtection; these keep the callers short. Netty-safe.
@@ -1652,10 +1670,11 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
             Location pl = player.getLocation();
             int pbx = pl.getBlockX(), pby = pl.getBlockY(), pbz = pl.getBlockZ();
             int pcx = pbx >> 4, pcz = pbz >> 4;
+            int[] patchBudget = { PATCH_BUDGET_BLOCKS };
             for (long k : columns) {
                 int cx = (int) (k >> 32), cz = (int) k;
                 if (chunkListener.shouldRefreshForReveal(player, cx, cz, pbx, pby, pbz)
-                        && !patchedNearPlayer(player, cx, cz, pcx, pcz, pbx, pby, pbz)) filtered.add(k);
+                        && !patchedNearPlayer(player, cx, cz, pcx, pcz, pbx, pby, pbz, patchBudget)) filtered.add(k);
             }
             columns = filtered;
         }

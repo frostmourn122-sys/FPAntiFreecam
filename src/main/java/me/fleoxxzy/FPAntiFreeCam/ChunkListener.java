@@ -2600,15 +2600,26 @@ public final class ChunkListener implements PacketListener {
      * Player's thread; the chunk must be owned by it (Folia).
      */
     public boolean patchRevealedCells(Player player, int cx, int cz, int px, int py, int pz) {
+        return patchRevealedCells(player, cx, cz, px, py, pz, Integer.MAX_VALUE) >= 0;
+    }
+
+    /**
+     * S50: same, but gives up (full re-send instead) once more than
+     * maxBlocks block changes would be needed, so a small reveal anywhere
+     * costs a few block-change packets instead of a whole chunk, and a big
+     * one still goes as one chunk packet. Returns the blocks sent (0 when the
+     * client already had them all), or -1 if the chunk must be re-sent.
+     */
+    public int patchRevealedCells(Player player, int cx, int cz, int px, int py, int pz, int maxBlocks) {
         UUID id = player.getUniqueId();
         Map<Long, MaskedChunk> m = maskedChunks.get(id);
         MaskedChunk mc = m != null ? m.get(columnKey(cx, cz)) : null;
         SmartFillReveal reveal = plugin.getSmartFillReveal();
-        if (mc == null || reveal == null) return false;
+        if (mc == null || reveal == null) return -1;
         World world = player.getWorld();
         // Index 63 covers every section above it, so the cells can't be told apart there.
         if (mc.subMasks.length >= 64 || mc.minSection != world.getMinHeight() >> 4
-                || !PlatformUtil.isOwnedByCurrentRegion(world, cx, cz) || !world.isChunkLoaded(cx, cz)) return false;
+                || !PlatformUtil.isOwnedByCurrentRegion(world, cx, cz) || !world.isChunkLoaded(cx, cz)) return -1;
 
         long farSq = (long) reveal.getFarOnlyDistance() * reveal.getFarOnlyDistance();
         int voidY = plugin.getVoidY(world.getName());
@@ -2635,19 +2646,20 @@ public final class ChunkListener implements PacketListener {
                         for (int z = z0; z < z0 + 4; z++) {
                             for (int x = x0; x < x0 + 4; x++) {
                                 if (tiles != null && tiles.contains(((long) (x & 15) << 40) | ((long) (z & 15) << 32)
-                                        | (y & 0xFFFFFFFFL))) return false;
+                                        | (y & 0xFFFFFFFFL))) return -1;
                                 BlockData data = world.getBlockData(x, y, z);
                                 Integer gid = ids.get(data);
                                 if (gid == null) {
                                     WrappedBlockState s = SpigotConversionUtil.fromBukkitBlockData(data);
                                     // PacketEvents reads a state it doesn't know as air.
-                                    if (s.getType().isAir() && !data.getMaterial().isAir()) return false;
+                                    if (s.getType().isAir() && !data.getMaterial().isAir()) return -1;
                                     gid = s.getGlobalId();
                                     ids.put(data, gid);
                                 }
                                 // Never replaced in the band, so the client already has it.
                                 if (y > voidY && SmartFillEngine.isSafeTerrainId(gid)) continue;
                                 blocks.add(new int[]{ x, y, z, gid });
+                                if (blocks.size() > maxBlocks) return -1; // S50: too big, one chunk packet is cheaper
                             }
                         }
                     }
@@ -2655,7 +2667,7 @@ public final class ChunkListener implements PacketListener {
             }
         } catch (Exception e) {
             plugin.dbg("Smart Fill reveal patch failed for " + player.getName() + ": " + e.getMessage());
-            return false;
+            return -1;
         }
 
         // A newer send replaced the record meanwhile: keep it, the next check sees it.
@@ -2669,11 +2681,11 @@ public final class ChunkListener implements PacketListener {
             }
             return new MaskedChunk(sections, cur.minSection, subs, cur.sent);
         });
-        if (blocks.isEmpty()) return true;
+        if (blocks.isEmpty()) return 0;
         int packets = AntiXrayReveal.send(plugin, player, blocks);
         if (plugin.isDebug()) plugin.dbg("Smart Fill reveal patched chunk " + cx + "," + cz + " for " + player.getName()
                 + " (" + blocks.size() + " blocks, " + packets + " packets)");
-        return true;
+        return blocks.size();
     }
 
     /** Distance from p to the 16-block span starting at lo (0 inside). */
