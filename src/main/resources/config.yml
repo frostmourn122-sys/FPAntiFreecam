@@ -65,8 +65,11 @@ protection:
     # Caves the player can walk or see into within this range are real.
     reveal-radius: 28
 
-    # Everything this close is always real, even through rock.
-    near-radius: 6
+    # Everything this close is always real, even through rock, so mining
+    # and pistons never show a fake block before the next check. Measured
+    # per 4x4x4 cell, so 3 already covers your reach. Higher values let
+    # players see caves behind walls up close (2-16).
+    near-radius: 3
 
     # Chunks this far ahead of the view get refreshed.
     look-distance: 48

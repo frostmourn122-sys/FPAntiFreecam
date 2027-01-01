@@ -29,7 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>IMPROVEMENT (1.5.3): a block is real for the player if any of these is true:
  * <ol>
- *   <li><b>Near radius</b> ({@code near-radius}, default 6): everything this
+ *   <li><b>Near radius</b> ({@code near-radius}, default 3): everything this
  *       close, even through rock. Covers mining into a wall, block updates and
  *       pistons before the next fill.</li>
  *   <li><b>Connected air</b>: a bounded flood fill from the eye through
@@ -60,8 +60,8 @@ public final class SmartFillReveal implements Listener {
 
     private volatile int revealRadius   = 28;
     private volatile int revealRadiusSq = 28 * 28;
-    private volatile int nearRadius     = 6;
-    private volatile int nearRadiusSq   = 6 * 6;
+    private volatile int nearRadius     = 3;
+    private volatile int nearRadiusSq   = 3 * 3;
 
     /** Only used to size the look-ahead chunk refresh now (see maybeRefreshSmartFillProximity). */
     private volatile int lookDistance = 48;
@@ -207,7 +207,7 @@ public final class SmartFillReveal implements Listener {
         revealRadius = r;
         revealRadiusSq = r * r;
 
-        int n = Math.max(2, Math.min(16, cfg.getInt("protection.smart-fill.near-radius", 6)));
+        int n = Math.max(2, Math.min(16, cfg.getInt("protection.smart-fill.near-radius", 3)));
         nearRadius = Math.min(n, r);
         nearRadiusSq = nearRadius * nearRadius;
 
