@@ -730,6 +730,10 @@ public final class ChunkListener implements PacketListener {
         long[]  subMasks      = new long[Math.min(sections.length, 64)];
         // NEW (1.5.4): which blocks were replaced, per section (4096 bits), for the light pass.
         long[][] replacedBits = new long[sections.length][];
+        // Review H4: isAirRevealed only depends on the 4x4x4 sub-cell, so it is
+        // asked once per sub-cell instead of for each of its 64 blocks.
+        // 0 = not asked yet, 1 = revealed, 2 = masked. Reset per section.
+        byte[] revealMemo = new byte[64];
 
         for (int si = 0; si < sections.length; si++) {
             BaseChunk section = sections[si];
@@ -737,6 +741,7 @@ public final class ChunkListener implements PacketListener {
 
             int sectionBaseY = minY + si * 16;
             if (sectionBaseY > chunkTop) continue;
+            java.util.Arrays.fill(revealMemo, (byte) 0);
             long replacedBefore = replacedCount;
             long gx = axisGap(pBX, chunkX << 4), gy = axisGap(pBY, sectionBaseY), gz = axisGap(pBZ, chunkZ << 4);
             MaskedChunk sticky = prev != null && gx * gx + gy * gy + gz * gz <= stickySq ? prev : null;
@@ -788,8 +793,8 @@ public final class ChunkListener implements PacketListener {
                         // above (freecam) but looks completely
                         // normal to whoever is actually standing
                         // there.
-                        if (reveal != null && reveal.isAirRevealed(
-                                worldX, worldY, worldZ, playerId, pBX, pBY, pBZ)) {
+                        if (reveal != null && subCellRevealed(revealMemo, reveal,
+                                lx, ly, lz, worldX, worldY, worldZ, playerId, pBX, pBY, pBZ)) {
                             continue; // player is physically here - show the real block
                         }
                         if (sticky != null && sticky.isReal(si, lx, ly, lz)) continue;
@@ -829,8 +834,8 @@ public final class ChunkListener implements PacketListener {
                                 // roofed-over cave pockets get camouflaged.
                                 if (smartFill.isOpenToSky(palette, lx, lz, worldY)) continue;
 
-                                if (reveal != null && reveal.isAirRevealed(
-                                        worldX, worldY, worldZ, playerId, pBX, pBY, pBZ)) {
+                                if (reveal != null && subCellRevealed(revealMemo, reveal,
+                                        lx, ly, lz, worldX, worldY, worldZ, playerId, pBX, pBY, pBZ)) {
                                     continue; // near/looked-at -> show the real block
                                 }
                                 if (sticky != null && sticky.isReal(si, lx, ly, lz)) continue;
@@ -1262,6 +1267,19 @@ public final class ChunkListener implements PacketListener {
     }
 
     // ── Light (NEW 1.5.4) ─────────────────────────────────────────────────
+
+    /** Review H4: isAirRevealed memoised per 4x4x4 sub-cell of the current section. */
+    private static boolean subCellRevealed(byte[] memo, SmartFillReveal reveal, int lx, int ly, int lz,
+                                           int worldX, int worldY, int worldZ, UUID playerId,
+                                           int pBX, int pBY, int pBZ) {
+        int cell = (lx >> 2) | (ly >> 2) << 2 | (lz >> 2) << 4;
+        byte known = memo[cell];
+        if (known == 0) {
+            known = reveal.isAirRevealed(worldX, worldY, worldZ, playerId, pBX, pBY, pBZ) ? (byte) 1 : (byte) 2;
+            memo[cell] = known;
+        }
+        return known == 1;
+    }
 
     private static void markReplaced(long[][] bits, int si, int lx, int ly, int lz) {
         long[] b = bits[si];
