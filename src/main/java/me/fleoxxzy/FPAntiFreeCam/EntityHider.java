@@ -15,6 +15,9 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.server.PluginDisableEvent;
+import org.bukkit.event.server.PluginEnableEvent;
+import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.projectiles.ProjectileSource;
 import org.bukkit.util.BoundingBox;
 import org.bukkit.util.Vector;
@@ -74,6 +77,17 @@ public final class EntityHider implements Listener {
     // ── Settings ──────────────────────────────────────────────────────────
     private volatile boolean enabled = true;
     private volatile boolean losEnabled = true;
+    /**
+     * entities.zone-hiding: "auto" (default), "true" or "false".
+     * Review H2: hide-entities: false alone never stopped FP's entity hiding
+     * (pie-chart and terrain protection kept cancelling spawns). When this is
+     * off, FP hides no entities at all and leaves them to RaycastedAntiESP;
+     * pie-chart-protection still strips tile entities, block actions, sounds
+     * and particles. "auto" turns it off while RaycastedAntiESP is enabled.
+     */
+    private volatile String zoneHidingMode = "auto";
+    private volatile boolean raycastedPresent;
+    private volatile boolean hidingActive = true;
     private volatile boolean includePlayers = false;
     private volatile double  alwaysShowRadius = 8;
     private volatile long    hideDelayMs = 1500;
@@ -218,6 +232,13 @@ public final class EntityHider implements Listener {
     public void loadSettings() {
         org.bukkit.configuration.file.FileConfiguration c = plugin.getConfig();
         enabled          = c.getBoolean("entities.hide-entities", true);
+        String zh = String.valueOf(c.get("entities.zone-hiding", "auto")).trim().toLowerCase(Locale.ROOT);
+        if (!zh.equals("auto") && !zh.equals("true") && !zh.equals("false")) {
+            plugin.getLogger().warning("entities.zone-hiding '" + zh + "' is not auto, true or false, using auto.");
+            zh = "auto";
+        }
+        zoneHidingMode = zh;
+        refreshRaycastedPresence();
         // NEW: one switch between the two hiding systems. "chunk" (default)
         // hides only what is in Smart Fill's hidden zone, like before the
         // rework. "raycast" also hides entities behind walls.
@@ -338,6 +359,51 @@ public final class EntityHider implements Listener {
 
     public boolean isEnabled() { return enabled; }
 
+    /**
+     * False when FP must not hide any entity (entities.zone-hiding off, or
+     * auto with RaycastedAntiESP enabled). Safe to read from Netty.
+     */
+    public boolean isHidingActive() { return hidingActive; }
+
+    private void refreshRaycastedPresence() {
+        boolean present;
+        try {
+            present = Bukkit.getPluginManager().isPluginEnabled("RaycastedAntiESP");
+        } catch (Throwable t) {
+            present = false;
+        }
+        raycastedPresent = present;
+        String mode = zoneHidingMode;
+        boolean active = mode.equals("true") || (mode.equals("auto") && !present);
+        if (active != hidingActive) {
+            plugin.getLogger().info("[FPAntiFreeCam] Entity hiding " + (active ? "enabled" : "disabled")
+                    + " (entities.zone-hiding: " + mode + (mode.equals("auto")
+                    ? ", RaycastedAntiESP " + (present ? "found" : "not found") : "") + ").");
+        }
+        hidingActive = active;
+    }
+
+    // FP loads at STARTUP, before RaycastedAntiESP, so presence is re-checked here.
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPluginEnable(PluginEnableEvent event) {
+        if ("RaycastedAntiESP".equals(event.getPlugin().getName())) refreshRaycastedPresence();
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPluginDisable(PluginDisableEvent event) {
+        if ("RaycastedAntiESP".equals(event.getPlugin().getName())) {
+            // isPluginEnabled may still say true during the event.
+            raycastedPresent = false;
+            String mode = zoneHidingMode;
+            hidingActive = mode.equals("true") || mode.equals("auto");
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onServerLoad(ServerLoadEvent event) {
+        refreshRaycastedPresence();
+    }
+
     public boolean isRaycastMode() { return losEnabled; }
 
     private View view(UUID id) {
@@ -358,6 +424,7 @@ public final class EntityHider implements Listener {
     public boolean onSpawnPacket(UUID viewer, int entityId, UUID entityUuid, boolean isPlayer,
                                  String typeKey, double x, double y, double z, boolean zoneHidden) {
         if (entityUuid == null || entityUuid.equals(viewer)) return false;
+        if (!hidingActive) return false; // review H2: leave entities to RaycastedAntiESP
         if (!zoneHidden && !enabled) return false;
         View v = view(viewer);
         // Players were never hidden in the zone before; they now are only
@@ -503,6 +570,13 @@ public final class EntityHider implements Listener {
         }
         boolean zone = isZoneActiveFor(player) || v.terrainHide;
         v.losActive = los;
+        if (!hidingActive) {
+            // Review H2: entity hiding is off (RaycastedAntiESP handles it).
+            // Give back anything hidden before it was turned off, then do nothing.
+            v.losActive = false;
+            release(player, v);
+            return;
+        }
         if (!los && !zone) {
             // Feature off, bypass gained, or nothing to hide here: give back
             // everything we hid (like AntiXrayReveal#release).
