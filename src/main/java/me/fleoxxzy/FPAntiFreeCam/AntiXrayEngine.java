@@ -207,6 +207,7 @@ public final class AntiXrayEngine {
         endSettings = endSec != null ? parseWorld(endSec, def, keysById) : WorldSettings.DISABLED;
         defaultSettings = def;
         worldSettings = map;
+        sharedOres.clear();
         statsSince = System.currentTimeMillis();
         enabled = true;
         plugin.dbg("Anti-Xray loaded: default ores=" + def.oreKeys.size() + " ids=" + def.hiddenIds.cardinality()
@@ -596,6 +597,7 @@ public final class AntiXrayEngine {
 
     public void clearAll() {
         players.clear();
+        sharedOres.clear();
     }
 
     // ═════════════════════════════════════════════════════════════════════
@@ -632,6 +634,21 @@ public final class AntiXrayEngine {
         // (see ChunkListener). Blocks the freecam pass already replaced aren't
         // ore ids any more, so they're skipped by the hiddenIds test below.
         int lowY = ws.minY;
+
+        // Review H5: the scan below only depends on the packet's own blocks and
+        // the settings, so a column several players get with the same content
+        // (the usual case) is scanned once. The key is the content itself, so a
+        // column another pass already rewrote differently for this player
+        // (Smart Fill) simply misses.
+        // Only with no sticky reveals in this column: the scan fakes ores as it
+        // goes, so a player's reveals can change later fake choices.
+        boolean shareable = revealed == null || revealed.isEmpty();
+        long contentHash = shareable ? columnContentHash(sections) : 0L;
+        long sharedKey = ck ^ world.getUID().getMostSignificantBits() * 31 ^ world.getUID().getLeastSignificantBits();
+        SharedOres cached = contentHash == 0 ? null : sharedOres.get(sharedKey);
+        if (cached != null && cached.matches(world.getUID(), ck, contentHash, ws, occ, kinds, meta.minY)) {
+            return applyShared(player, px, cached, sections, cx, cz, ck, meta.minY, revealed, dirty);
+        }
 
         int n = 0;
         int[] local = new int[64], real = new int[64], fake = new int[64];
@@ -692,11 +709,17 @@ public final class AntiXrayEngine {
             }
         }
 
+        int[] localF = Arrays.copyOf(local, n), realF = Arrays.copyOf(real, n), fakeF = Arrays.copyOf(fake, n);
+        byte[] exposedF = Arrays.copyOf(exposed, n);
+        if (contentHash != 0) {
+            if (sharedOres.size() >= SHARED_ORES_MAX) sharedOres.clear();
+            sharedOres.put(sharedKey, new SharedOres(world.getUID(), ck, contentHash, ws, occ, kinds, meta.minY,
+                    localF, realF, fakeF, exposedF));
+        }
         if (n == 0) {
             px.chunks.remove(ck);
         } else {
-            px.chunks.put(ck, new ChunkOres(cx, cz, meta.minY,
-                    Arrays.copyOf(local, n), Arrays.copyOf(real, n), Arrays.copyOf(fake, n), Arrays.copyOf(exposed, n)));
+            px.chunks.put(ck, new ChunkOres(cx, cz, meta.minY, localF, realF, fakeF, exposedF));
             px.gen.incrementAndGet();
         }
         if (masked > 0) {
@@ -705,6 +728,99 @@ public final class AntiXrayEngine {
                     + ": " + masked + " ores hidden, " + n + " tracked");
         }
         return masked > 0;
+    }
+
+    /** Review H5: scan result of one column content, shared by every player sent it. Arrays are never written. */
+    private static final class SharedOres {
+        final UUID world; final long ck, contentHash; final WorldSettings ws; final BitSet occ; final byte[] kinds;
+        final int minY;
+        final int[] local, real, fake; final byte[] exposed;
+
+        SharedOres(UUID world, long ck, long contentHash, WorldSettings ws, BitSet occ, byte[] kinds, int minY,
+                   int[] local, int[] real, int[] fake, byte[] exposed) {
+            this.world = world; this.ck = ck; this.contentHash = contentHash; this.ws = ws; this.occ = occ;
+            this.kinds = kinds; this.minY = minY;
+            this.local = local; this.real = real; this.fake = fake; this.exposed = exposed;
+        }
+
+        boolean matches(UUID w, long c, long h, WorldSettings s, BitSet o, byte[] k, int m) {
+            return ck == c && contentHash == h && ws == s && occ == o && kinds == k && minY == m && world.equals(w);
+        }
+    }
+
+    /** About one entry per loaded column of every world; cleared whole when full. */
+    private static final int SHARED_ORES_MAX = 16_384;
+    private final ConcurrentHashMap<Long, SharedOres> sharedOres = new ConcurrentHashMap<>();
+
+    /** Masks from a shared scan: only the recorded ores are touched, no block scan. */
+    private boolean applyShared(Player player, PlayerXray px, SharedOres so, BaseChunk[] sections, int cx, int cz,
+                                long ck, int minY, Set<Integer> revealed, boolean[] dirty) {
+        long masked = 0;
+        int n = so.local.length;
+        for (int i = 0; i < n; i++) {
+            int li = so.local[i];
+            if (revealed != null && revealed.contains(li)) continue;
+            int fakeId = so.fake[i];
+            if (fakeId <= 0) continue;
+            int rel = li >>> 8;
+            int si = rel >> 4;
+            if (si < 0 || si >= sections.length || sections[si] == null) continue;
+            try {
+                sections[si].set(li & 15, rel & 15, (li >>> 4) & 15, fakeId);
+                masked++;
+                if (dirty != null && si < dirty.length) dirty[si] = true;
+            } catch (Exception ignored) {}
+        }
+        if (n == 0) {
+            px.chunks.remove(ck);
+        } else {
+            px.chunks.put(ck, new ChunkOres(cx, cz, minY, so.local, so.real, so.fake, so.exposed));
+            px.gen.incrementAndGet();
+        }
+        if (masked > 0) {
+            oresHidden.addAndGet(masked);
+            plugin.dbg("Anti-Xray CHUNK_DATA " + cx + "," + cz + " for " + player.getName()
+                    + ": " + masked + " ores hidden, " + n + " tracked (shared scan)");
+        }
+        return masked > 0;
+    }
+
+    /**
+     * 64-bit hash of every section's block states (palette entries and packed
+     * storage words). 0 means "can't hash this column", so it isn't shared.
+     */
+    static long columnContentHash(BaseChunk[] sections) {
+        long h = 0x9E3779B97F4A7C15L;
+        h = mixHash(h, sections.length);
+        for (BaseChunk b : sections) {
+            if (b == null) { h = mixHash(h, 0x51L); continue; }
+            if (!(b instanceof Chunk_v1_18 section)) return 0L;
+            DataPalette dp = section.getChunkData();
+            if (dp == null) return 0L;
+            Palette palette = dp.palette;
+            if (palette instanceof GlobalPalette) {
+                h = mixHash(h, -1L);
+            } else {
+                int size = palette.size();
+                h = mixHash(h, size);
+                for (int i = 0; i < size; i++) h = mixHash(h, palette.idToState(i));
+            }
+            var storage = dp.storage;
+            if (storage != null) {
+                long[] words = storage.getData();
+                h = mixHash(h, words.length);
+                for (long w : words) h = mixHash(h, w);
+            } else {
+                h = mixHash(h, 0x77L);
+            }
+        }
+        return h == 0 ? 1L : h;
+    }
+
+    private static long mixHash(long h, long v) {
+        h ^= v;
+        h *= 0xBF58476D1CE4E5B9L;
+        return h ^ (h >>> 31);
     }
 
     /**
