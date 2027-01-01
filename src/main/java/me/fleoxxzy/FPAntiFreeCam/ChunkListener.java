@@ -756,7 +756,7 @@ public final class ChunkListener implements PacketListener {
         forgetFlatMasked(player.getUniqueId(), column); // this send replaces any flat-masked copy
         if (!smartFillActive) return; // nothing to hide for this player right now
 
-        int ceilingY = Math.max(hardFloorY, plugin.getSmartFillCeilingY());
+        int ceilingY = Math.max(hardFloorY, plugin.getSmartFillCeilingY(worldName));
         // NEW (follow-terrain): columns under a hill or mountain mask up to
         // their natural cover, above ceiling-y. Worked out with the palette.
         boolean followTerrain = plugin.isFollowTerrainWorld(world);
@@ -1649,7 +1649,7 @@ public final class ChunkListener implements PacketListener {
             }
 
             if (!plugin.isSmartFillActiveFor(player)) return;
-            int ceilingY = Math.max(hardFloorY, plugin.getSmartFillCeilingY());
+            int ceilingY = Math.max(hardFloorY, plugin.getSmartFillCeilingY(worldName));
             int lx = pos.getX() & 15, lz = pos.getZ() & 15;
             SmartFillEngine.ColumnPalette palette =
                     smartFill.getCachedPalette(worldName, pos.getX() >> 4, pos.getZ() >> 4);
@@ -1783,7 +1783,7 @@ public final class ChunkListener implements PacketListener {
             }
 
             if (!plugin.isSmartFillActiveFor(player)) return;
-            int ceilingY = Math.max(hardFloorY, plugin.getSmartFillCeilingY());
+            int ceilingY = Math.max(hardFloorY, plugin.getSmartFillCeilingY(worldName));
 
             SmartFillEngine.ColumnPalette palette = null;
             for (WrapperPlayServerMultiBlockChange.EncodedBlock b : blocks) {
@@ -2321,7 +2321,7 @@ public final class ChunkListener implements PacketListener {
         if (!smartFillEnabled) return false; // legacy mode never touches above void-y
         if (!plugin.isSmartFillActiveFor(player)) return false;
 
-        int ceilingY = plugin.getSmartFillCeilingY();
+        int ceilingY = plugin.getSmartFillCeilingY(worldName);
         if (y > ceilingY) {
             // NEW (follow-terrain): above ceiling-y only inside covered columns.
             if (y > SmartFillEngine.maskTop(palette, x & 15, z & 15, ceilingY)) return false;
@@ -2771,7 +2771,7 @@ public final class ChunkListener implements PacketListener {
         SmartFillEngine.ColumnPalette palette = smartFill.getCachedPalette(worldName, x >> 4, z >> 4);
         if (palette == null) return false;
         int top = SmartFillEngine.maskTop(palette, x & 15, z & 15,
-                Math.max(plugin.getVoidY(worldName), plugin.getSmartFillCeilingY()));
+                Math.max(plugin.getVoidY(worldName), plugin.getSmartFillCeilingY(worldName)));
         if (y > top) return false;
         if (smartFill.isExemptSurfaceStructure(palette, x & 15, z & 15, y)) return false;
         if (smartFill.isOpenToSky(palette, x & 15, z & 15, y)) return false;

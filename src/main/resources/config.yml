@@ -81,11 +81,13 @@ protection:
     # Cap that distance at the player's render distance.
     reveal-follow-render-distance: true
 
-    # Max line-of-sight distance in blocks (32-256).
-    reveal-max-distance-cap: 128
+    # Max line-of-sight distance in blocks (32-256). 64 is plenty for most
+    # servers; raise it only if players see fake caves across big ravines.
+    reveal-max-distance-cap: 64
 
     # Blocks checked per player per second. Lower = less server time.
-    reveal-sight-budget: 60000
+    # 15000 suits big servers (400+ players); small servers can go higher.
+    reveal-sight-budget: 15000
 
   # Join or teleport while sealed in a cave with no way up and each surface chunk
   # is sent as one block of stone with grass, sand etc. on top, shaped
@@ -123,6 +125,11 @@ replacement:
     # height, ceiling-y is how high the hidden caves go.
     # ceiling-y: 64
 
+    # ceiling-y per world. Unlisted worlds use ceiling-y. If you protect the
+    # Nether, set about 120 there (everything above ceiling-y stays real).
+    # per-world-ceiling-y:
+    #   world_nether: 120
+
     # 16-block layers above and below to copy blocks from (0-4).
     sample-radius-sections: 1
 
@@ -144,7 +151,7 @@ replacement:
     # ceiling-y. Only natural blocks count as cover, so builds and trees
     # aren't touched. Overworld only. Costs a bit more CPU near mountains.
     follow-terrain:
-      enabled: false
+      enabled: true
       # Natural blocks needed above a spot before it's hidden (3-32).
       min-cover: 6
 
@@ -316,11 +323,13 @@ freecam-detection:
   # Debug info about each check in console.
   debug: false
 
-  # Console commands run on detection, in order. Leave empty to run none.
+  # Console commands run on detection, in order. Empty = alerts only.
+  # Start with alerts only and watch them on your own players first:
+  # translation layers, proxies and some client mods can trip the check.
   # Placeholders: %player%, %uuid%, %key%
-  detected-commands:
-    - "kick %player% &cFreecam detected"
-    # - "ban %player% Freecam detected"
+  detected-commands: []
+  #  - "kick %player% &cFreecam detected"
+  #  - "ban %player% Freecam detected"
 
   # Alert staff (fpantifreecam.alerts) and the console.
   alerts-enabled: true

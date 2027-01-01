@@ -215,9 +215,9 @@ public final class SmartFillReveal implements Listener {
         sightEnabled = cfg.getBoolean("protection.smart-fill.reveal-line-of-sight", true);
         sightFollowRenderDistance = cfg.getBoolean("protection.smart-fill.reveal-follow-render-distance", true);
         sightMaxDistanceCap = Math.max(32, Math.min(256,
-                cfg.getInt("protection.smart-fill.reveal-max-distance-cap", 128)));
+                cfg.getInt("protection.smart-fill.reveal-max-distance-cap", 64)));
         sightBudget = Math.max(5_000, Math.min(500_000,
-                cfg.getInt("protection.smart-fill.reveal-sight-budget", 60_000)));
+                cfg.getInt("protection.smart-fill.reveal-sight-budget", 15_000)));
         // Radii changed: every snapshot is stale. Until the next fill the sphere applies.
         states.clear();
     }
@@ -433,7 +433,7 @@ public final class SmartFillReveal implements Listener {
                              boolean checkSky) {
         final int R = revealRadius, RS = R * R, D = 2 * R + 1;
         final int minY = world.getMinHeight(), maxY = world.getMaxHeight();
-        final int ceilingY = plugin.getSmartFillCeilingY();
+        final int ceilingY = plugin.getSmartFillCeilingY(world.getName());
         // NEW (follow-terrain): per-column tops above ceiling-y. Null when off.
         final SmartFillEngine.CoverLookup cover = areaTop > ceilingY ? plugin.coverLookup(world) : null;
         final boolean folia = PlatformUtil.isFolia();
@@ -861,7 +861,7 @@ public final class SmartFillReveal implements Listener {
 
         int minY = world.getMinHeight();
         int maxY = world.getMaxHeight();
-        final int ceilingY = plugin.getSmartFillCeilingY();
+        final int ceilingY = plugin.getSmartFillCeilingY(world.getName());
         // NEW (follow-terrain): rays keep going above ceiling-y while a
         // mountain nearby may still be masked. Flat areas take the old path.
         final int bandTop = plugin.maxRevealTopNear(world, ex, ez, maxDist);

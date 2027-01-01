@@ -194,6 +194,8 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
      * Falls back to the global {@link #voidY} if a world is not listed.
      */
     private final Map<String, Integer> perWorldVoidY = new ConcurrentHashMap<>();
+    /** Review M6: per-world Smart Fill ceiling (e.g. about 120 for the Nether). */
+    private final Map<String, Integer> perWorldCeilingY = new ConcurrentHashMap<>();
 
     // ── Smart Fill config ────────────────────────────────────────────────
     private boolean smartFillEnabled        = false;
@@ -595,15 +597,16 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
      */
     SmartFillEngine.CoverLookup coverLookup(World world) {
         if (!isFollowTerrainWorld(world) || chunkListener == null) return null;
-        return chunkListener.getSmartFill().coverLookup(world.getName(), smartFillCeilingY);
+        return chunkListener.getSmartFill().coverLookup(world.getName(), getSmartFillCeilingY(world.getName()));
     }
 
     /** NEW (follow-terrain): highest reveal top in the chunks within radius blocks of (x, z). */
     int maxRevealTopNear(World world, int x, int z, int radius) {
-        if (!isFollowTerrainWorld(world) || chunkListener == null) return smartFillCeilingY;
+        int ceiling = getSmartFillCeilingY(world.getName());
+        if (!isFollowTerrainWorld(world) || chunkListener == null) return ceiling;
         return chunkListener.getSmartFill().maxTopInRange(world.getName(),
                 (x - radius) >> 4, (z - radius) >> 4, (x + radius) >> 4, (z + radius) >> 4,
-                smartFillCeilingY, true);
+                ceiling, true);
     }
 
     /**
@@ -678,6 +681,12 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
     public EntityHider getEntityHider()             { return entityHider; }
     FreecamDetector getFreecamDetector()            { return freecamDetector; }
     public int     getSmartFillCeilingY()           { return smartFillCeilingY; }
+
+    /** Review M6: ceiling-y for one world (per-world-ceiling-y), else the global one. */
+    public int getSmartFillCeilingY(String worldName) {
+        if (worldName == null || perWorldCeilingY.isEmpty()) return smartFillCeilingY;
+        return perWorldCeilingY.getOrDefault(worldName, smartFillCeilingY);
+    }
     public int     getSmartFillMinCover()           { return smartFillMinCover; }
 
     /**
@@ -806,7 +815,22 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
                     + ") must be > void-y (" + voidY + "). Clamping to " + clamped);
             smartFillCeilingY = clamped;
         }
-        smartFillFollowTerrain = cfg.getBoolean("replacement.smart-fill.follow-terrain.enabled", false);
+        perWorldCeilingY.clear();
+        var perWorldCeiling = cfg.getConfigurationSection("replacement.smart-fill.per-world-ceiling-y");
+        if (perWorldCeiling != null) {
+            for (String w : perWorldCeiling.getKeys(false)) {
+                int c = perWorldCeiling.getInt(w, smartFillCeilingY);
+                int floor = perWorldVoidY.getOrDefault(w, voidY);
+                if (c <= floor) {
+                    getLogger().warning("[FPAntiFreeCam] per-world-ceiling-y for " + w + " (" + c
+                            + ") must be > its void-y (" + floor + "). Clamping to " + (floor + 16));
+                    c = floor + 16;
+                }
+                perWorldCeilingY.put(w, c);
+            }
+        }
+        // Review M6: default on, so caves and bases inside mountains above ceiling-y are covered.
+        smartFillFollowTerrain = cfg.getBoolean("replacement.smart-fill.follow-terrain.enabled", true);
         smartFillMinCover = Math.max(3, Math.min(32,
                 cfg.getInt("replacement.smart-fill.follow-terrain.min-cover", 6)));
 
