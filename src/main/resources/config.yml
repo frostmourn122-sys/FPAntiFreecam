@@ -206,6 +206,14 @@ entities:
   # Hide mobs, item frames, minecarts etc. in hidden areas.
   hide-entities: true
 
+  # Master switch for ALL entity hiding by this plugin (hidden zone, terrain
+  # protection and line of sight).
+  #   auto  - on, unless RaycastedAntiESP is installed (it hides entities then)
+  #   true  - always on
+  #   false - never hide entities here. pie-chart-protection still strips
+  #           chests/spawners/signs, block actions, sounds and particles.
+  zone-hiding: auto
+
   # How entities are hidden:
   #   chunk   - only in areas Smart Fill hides (caves you can't see). Light on CPU.
   #   raycast - also behind walls, checked by line of sight. Stops ESP, costs more CPU.
