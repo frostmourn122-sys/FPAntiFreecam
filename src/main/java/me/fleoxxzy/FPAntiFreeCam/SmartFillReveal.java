@@ -100,16 +100,24 @@ public final class SmartFillReveal implements Listener {
     private static final int FILL_MOVE_THRESHOLD_SQ = 2 * 2;
     /** Same, for a fill that ran out of budget (whole sphere revealed). */
     private static final int SPHERE_MOVE_THRESHOLD_SQ = 8 * 8;
-    /** Fills started per 5-tick pass, across all players. */
-    private static final int MAX_FILLS_PER_PASS = 8;
+    /**
+     * Review M4: fills per 5-tick pass are limited by time, not by a fixed 8.
+     * The budget is per thread, so on Folia each region thread gets its own
+     * (a crowd in one region no longer delays everyone else), and on Paper
+     * it is one budget on the main thread.
+     */
+    private static final long FILL_BUDGET_NANOS_PER_PASS = 4_000_000L;
+    /** Hard cap per thread and pass, in case fills are very cheap (empty results). */
+    private static final int MAX_FILLS_PER_PASS = 32;
+    private final java.util.concurrent.atomic.AtomicInteger passId = new java.util.concurrent.atomic.AtomicInteger();
+    /** Per thread: {pass id, nanos used, fills started}. */
+    private final ThreadLocal<long[]> fillBudget = ThreadLocal.withInitial(() -> new long[] {-1L, 0L, 0L});
     /** A fill another player in the same block may reuse while this young. */
     private static final long SHARE_MAX_AGE_MS = 1_000L;
     /** Chunks per axis in computeFill's top cache (reveal-radius 48 + 8 spans at most 9). */
     private static final int TOP_WINDOW = 10;
-    private final java.util.concurrent.atomic.AtomicInteger fillsThisPass = new java.util.concurrent.atomic.AtomicInteger();
-
     /** Start of a 5-tick raycast pass (global / main thread). */
-    public void newPass() { fillsThisPass.set(0); }
+    public void newPass() { passId.incrementAndGet(); }
 
     /** Bit 63 tags a section key, so sub-cell and section keys can share one grace map. */
     private static final long SECTION_TAG = 1L << 63;
@@ -359,10 +367,15 @@ public final class SmartFillReveal implements Listener {
         // IMPROVEMENT: at most MAX_FILLS_PER_PASS fills start per 5-tick pass,
         // so many players moving at once don't all fill in the same tick.
         // A player that had to wait goes first on the next pass (250 ms).
-        if (!s.deferred && fillsThisPass.incrementAndGet() > MAX_FILLS_PER_PASS) {
+        long[] budget = fillBudget.get();
+        int pass = passId.get();
+        if (budget[0] != pass) { budget[0] = pass; budget[1] = 0L; budget[2] = 0L; }
+        if (!s.deferred && (budget[1] >= FILL_BUDGET_NANOS_PER_PASS || budget[2] >= MAX_FILLS_PER_PASS)) {
             s.deferred = true;
             return;
         }
+        budget[2]++;
+        long fillStart = System.nanoTime();
         s.deferred = false;
         s.dirty = false;
         Location feet = player.getLocation();
@@ -387,6 +400,8 @@ public final class SmartFillReveal implements Listener {
         } catch (Exception e) {
             plugin.dbg("Smart Fill flood fill failed for " + player.getName() + ": " + e.getMessage());
             return;
+        } finally {
+            budget[1] += System.nanoTime() - fillStart;
         }
         synchronized (s) {
             s.fill = next;
