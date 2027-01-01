@@ -1195,21 +1195,29 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
                 int index = (start + i) % n;
                 Player p = online.get(index);
                 boolean entitiesNow = entities && (index & 1) == phase; // by list slot, so rotation keeps every-other-pass
-                boolean freecam = (raycastEnabled || feedLookCone)
-                        && isWorldProtected(p.getWorld().getName()) && !hasBypassThrottled(p);
-                // Anti-Xray has its own per-world config, so it isn't tied to
-                // worlds.list or the freecam bypass.
-                if (!freecam && !xray && !entitiesNow) continue;
+                boolean freecamWanted = raycastEnabled || feedLookCone;
                 // PERF (Folia): Schedule each player's raycast on the region
                 // thread that owns their location. rayTraceBlocks() accesses
                 // world block data which must only happen on the owning thread.
+                // Review M8: the world and bypass checks (permission reads) run
+                // in that task too; the global loop only schedules.
                 if (PlatformUtil.isFolia()) {
+                    if (!freecamWanted && !xray && !entitiesNow) continue;
                     Player captured = p;
                     PlatformUtil.runForEntity(this, captured,
                             () -> {
-                                if (captured.isOnline()) runPlayerRaycasts(captured, freecam, xray, entitiesNow);
+                                if (!captured.isOnline()) return;
+                                boolean freecam = freecamWanted
+                                        && isWorldProtected(captured.getWorld().getName()) && !hasBypassThrottled(captured);
+                                if (!freecam && !xray && !entitiesNow) return;
+                                runPlayerRaycasts(captured, freecam, xray, entitiesNow);
                             });
                 } else {
+                    boolean freecam = freecamWanted
+                            && isWorldProtected(p.getWorld().getName()) && !hasBypassThrottled(p);
+                    // Anti-Xray has its own per-world config, so it isn't tied to
+                    // worlds.list or the freecam bypass.
+                    if (!freecam && !xray && !entitiesNow) continue;
                     runPlayerRaycasts(p, freecam, xray, entitiesNow);
                 }
             }
@@ -1290,21 +1298,26 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         Runnable tick = () -> {
             String msg = ChatUtil.color(actionBarActiveMsg);
             for (Player p : Bukkit.getOnlinePlayers()) {
+                if (PlatformUtil.isFolia()) {
+                    // Review M8: protection state and the action bar are read on the player's own thread.
+                    Player captured = p;
+                    PlatformUtil.runForEntity(this, captured, () -> {
+                        if (!captured.isOnline()) return;
+                        if (actionBarEnabled && isProtectionActive(captured)) {
+                            try {
+                                PlatformUtil.sendActionBar(captured, msg);
+                            } catch (Exception ignored) {}
+                        }
+                        if (freezeDetectionEnabled) checkFreezeDetection(captured);
+                    });
+                    continue;
+                }
                 if (actionBarEnabled && isProtectionActive(p)) {
                     try {
                         PlatformUtil.sendActionBar(p, msg);
                     } catch (Exception ignored) {}
                 }
-                if (freezeDetectionEnabled) {
-                    if (PlatformUtil.isFolia()) {
-                        Player captured = p;
-                        PlatformUtil.runForEntity(this, captured, () -> {
-                            if (captured.isOnline()) checkFreezeDetection(captured);
-                        });
-                    } else {
-                        checkFreezeDetection(p);
-                    }
-                }
+                if (freezeDetectionEnabled) checkFreezeDetection(p);
             }
         };
         actionBarTask = PlatformUtil.runTaskTimer(this, tick, 40L, 40L);
@@ -1389,13 +1402,13 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         if (!smartFillEnabled || !smartFillAlwaysOn) return;
         Runnable check = () -> {
             for (Player p : Bukkit.getOnlinePlayers()) {
-                if (!isWorldProtected(p.getWorld().getName())) continue;
                 if (PlatformUtil.isFolia()) {
+                    // Review M8: world check on the player's own thread.
                     Player captured = p;
                     PlatformUtil.runForEntity(this, captured, () -> {
-                        if (captured.isOnline()) maybeRefreshSmartFillProximity(captured);
+                        if (captured.isOnline() && isWorldProtected(captured.getWorld().getName())) maybeRefreshSmartFillProximity(captured);
                     });
-                } else {
+                } else if (isWorldProtected(p.getWorld().getName())) {
                     maybeRefreshSmartFillProximity(p);
                 }
             }
@@ -1548,13 +1561,13 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         if (!smartFillEnabled || smartFillReveal == null || !smartFillReveal.isSightEnabled()) return;
         Runnable check = () -> {
             for (Player p : Bukkit.getOnlinePlayers()) {
-                if (!isWorldProtected(p.getWorld().getName())) continue;
                 if (PlatformUtil.isFolia()) {
+                    // Review M8: world check on the player's own thread.
                     Player captured = p;
                     PlatformUtil.runForEntity(this, captured, () -> {
-                        if (captured.isOnline()) runSmartFillSight(captured);
+                        if (captured.isOnline() && isWorldProtected(captured.getWorld().getName())) runSmartFillSight(captured);
                     });
-                } else {
+                } else if (isWorldProtected(p.getWorld().getName())) {
                     runSmartFillSight(p);
                 }
             }
