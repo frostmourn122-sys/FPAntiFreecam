@@ -253,17 +253,55 @@ public final class ChunkListener implements PacketListener {
     }
 
     /**
-     * PERF: Cached reflection Field for Column.tileEntities.
-     * Resolved once instead of on every CHUNK_DATA packet.
+     * Review M2b: copy of column with other tile entities, keeping its
+     * heightmaps (map or NBT form) and biome data. Null if that can't be done.
      */
-    private static final Field TILE_ENTITIES_FIELD;
-    static {
-        Field f = null;
+    static Column withTileEntities(Column column, TileEntity[] tiles) {
+        int x = column.getX(), z = column.getZ();
+        boolean full = column.isFullChunk();
+        BaseChunk[] chunks = column.getChunks();
+        if (column.hasHeightMaps()) {
+            if (column.getHeightmaps() != null) {
+                return new Column(x, z, full, chunks, tiles, column.getHeightmaps());
+            }
+            com.github.retrooper.packetevents.protocol.nbt.NBTCompound nbt = column.getHeightMaps();
+            if (nbt == null) return null;
+            if (column.hasBiomeData()) {
+                if (column.getBiomeDataInts() != null) return new Column(x, z, full, chunks, tiles, nbt, column.getBiomeDataInts());
+                if (column.getBiomeDataBytes() != null) return new Column(x, z, full, chunks, tiles, nbt, column.getBiomeDataBytes());
+            }
+            return new Column(x, z, full, chunks, tiles, nbt);
+        }
+        if (column.hasBiomeData()) {
+            if (column.getBiomeDataInts() != null) return new Column(x, z, full, chunks, tiles, column.getBiomeDataInts());
+            if (column.getBiomeDataBytes() != null) return new Column(x, z, full, chunks, tiles, column.getBiomeDataBytes());
+        }
+        return new Column(x, z, full, chunks, tiles);
+    }
+
+    /**
+     * Review M2b: startup self-test of tile-entity stripping on this
+     * PacketEvents build. False means pie-chart protection can't remove tile
+     * entities, so the caller warns.
+     */
+    static boolean selfTestTileStripping() {
         try {
-            f = Column.class.getDeclaredField("tileEntities");
-            f.setAccessible(true);
-        } catch (Exception ignored) {}
-        TILE_ENTITIES_FIELD = f;
+            TileEntity keep = new TileEntity((byte) 0x11, (short) 70, 0,
+                    new com.github.retrooper.packetevents.protocol.nbt.NBTCompound());
+            TileEntity drop = new TileEntity((byte) 0x22, (short) 10, 0,
+                    new com.github.retrooper.packetevents.protocol.nbt.NBTCompound());
+            java.util.Map<com.github.retrooper.packetevents.protocol.world.chunk.HeightmapType, long[]> hm =
+                    new java.util.EnumMap<>(com.github.retrooper.packetevents.protocol.world.chunk.HeightmapType.class);
+            BaseChunk[] chunks = new BaseChunk[0];
+            Column in = new Column(3, -4, true, chunks, new TileEntity[]{ keep, drop }, hm);
+            Column out = withTileEntities(in, new TileEntity[]{ keep });
+            return out != null
+                    && out.getX() == 3 && out.getZ() == -4 && out.isFullChunk()
+                    && out.hasHeightMaps() && out.getHeightmaps() == hm
+                    && out.getTileEntities().length == 1 && out.getTileEntities()[0] == keep;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     public ChunkListener(FPAntiFreeCam plugin) {
@@ -511,7 +549,7 @@ public final class ChunkListener implements PacketListener {
                 boolean[] dirty = new boolean[sections.length];
                 if (xray.processChunk(player, sections, column.getX(), column.getZ(), dirty)) {
                     normalizeSections(sections, dirty);
-                    stripXrayTileEntities(column, player, xray);
+                    stripXrayTileEntities(wrapper, column, player, xray);
                     event.markForReEncode(true);
                 }
             } else if (type == PacketType.Play.Server.BLOCK_CHANGE) {
@@ -676,7 +714,7 @@ public final class ChunkListener implements PacketListener {
             }
 
             if (plugin.isPieChartProtectionEnabled() && column != null) {
-                if (stripTileEntitiesBelow(column, hardFloorY, null, minY)) modified = true;
+                if (stripTileEntitiesBelow(wrapper, column, hardFloorY, null, minY)) modified = true;
             }
 
             if (modified) {
@@ -879,7 +917,7 @@ public final class ChunkListener implements PacketListener {
         }
 
         if (plugin.isPieChartProtectionEnabled() && column != null) {
-            boolean tileModified = stripTileEntitiesBelow(column, chunkTop, replacedBits, minY);
+            boolean tileModified = stripTileEntitiesBelow(wrapper, column, chunkTop, replacedBits, minY);
             if (tileModified) modified = true;
         }
 
@@ -1036,7 +1074,7 @@ public final class ChunkListener implements PacketListener {
         }
         int[] ground = new int[256];
         Arrays.fill(ground, top);
-        boolean tiles = stripTileEntitiesAbove(column, floor);
+        boolean tiles = stripTileEntitiesAbove(wrapper, column, floor);
         tp.remember(id, cx, cz, floor, top);
         if (replaced == 0 && !tiles) return;
 
@@ -1062,17 +1100,19 @@ public final class ChunkListener implements PacketListener {
                 && dp.palette.idToState(0) == state;
     }
 
-    private boolean stripTileEntitiesAbove(Column column, int floor) {
+    private boolean stripTileEntitiesAbove(WrapperPlayServerChunkData wrapper, Column column, int floor) {
         try {
             TileEntity[] tes = column.getTileEntities();
-            if (tes == null || tes.length == 0 || TILE_ENTITIES_FIELD == null) return false;
+            if (tes == null || tes.length == 0) return false;
             List<TileEntity> kept = new ArrayList<>(tes.length);
             for (TileEntity te : tes) {
                 if (te != null && te.getY() > floor) continue;
                 kept.add(te);
             }
             if (kept.size() == tes.length) return false;
-            TILE_ENTITIES_FIELD.set(column, kept.toArray(new TileEntity[0]));
+            Column rebuilt = withTileEntities(column, kept.toArray(new TileEntity[0])); // review M2b
+            if (rebuilt == null) return false;
+            wrapper.setColumn(rebuilt);
             return true;
         } catch (Exception e) {
             plugin.dbg("Terrain protection tile entity strip error: " + e.getMessage());
@@ -1504,7 +1544,8 @@ public final class ChunkListener implements PacketListener {
      * sky, surface structures). Now a tile entity goes exactly where its
      * block was replaced, so real blocks always keep theirs.
      */
-    private boolean stripTileEntitiesBelow(Column column, int maxY, long[][] replacedBits, int minY) {
+    private boolean stripTileEntitiesBelow(WrapperPlayServerChunkData wrapper, Column column, int maxY,
+                                           long[][] replacedBits, int minY) {
         try {
             TileEntity[] tileEntities = column.getTileEntities();
             if (tileEntities == null || tileEntities.length == 0) return false;
@@ -1539,17 +1580,14 @@ public final class ChunkListener implements PacketListener {
 
             if (filtered == null) return false;
 
-            try {
-                if (TILE_ENTITIES_FIELD == null) {
-                    plugin.dbg("tileEntities Field not resolved at class load — skipping");
-                    return false;
-                }
-                TILE_ENTITIES_FIELD.set(column, filtered.toArray(new TileEntity[0]));
-                return true;
-            } catch (ReflectiveOperationException | SecurityException ex) {
-                plugin.dbg("Could not update tileEntities via reflection: " + ex.getMessage());
-                return false;
-            }
+            // Review M2b: a new Column with the kept tile entities instead of
+            // writing the final field by reflection, which Java 25 warns about
+            // and later releases refuse. Same sections (objects), so later
+            // passes still see every block change.
+            Column rebuilt = withTileEntities(column, filtered.toArray(new TileEntity[0]));
+            if (rebuilt == null) return false;
+            wrapper.setColumn(rebuilt);
+            return true;
 
         } catch (Exception e) {
             plugin.dbg("stripTileEntitiesBelow error: " + e.getMessage());
@@ -1864,10 +1902,10 @@ public final class ChunkListener implements PacketListener {
     }
 
     /** BUGFIX: drops block entities of blocks Anti-Xray just masked in this column. */
-    private boolean stripXrayTileEntities(Column column, Player player, AntiXrayEngine xray) {
+    private boolean stripXrayTileEntities(WrapperPlayServerChunkData wrapper, Column column, Player player, AntiXrayEngine xray) {
         try {
             TileEntity[] tes = column.getTileEntities();
-            if (tes == null || tes.length == 0 || TILE_ENTITIES_FIELD == null) return false;
+            if (tes == null || tes.length == 0) return false;
             List<TileEntity> kept = new ArrayList<>(tes.length);
             // BUGFIX: tile entity X/Z are chunk-local on 1.18+, so this checked chunk 0,0.
             int bx = column.getX() << 4, bz = column.getZ() << 4;
@@ -1877,7 +1915,9 @@ public final class ChunkListener implements PacketListener {
                 kept.add(te);
             }
             if (kept.size() == tes.length) return false;
-            TILE_ENTITIES_FIELD.set(column, kept.toArray(new TileEntity[0]));
+            Column rebuilt = withTileEntities(column, kept.toArray(new TileEntity[0])); // review M2b
+            if (rebuilt == null) return false;
+            wrapper.setColumn(rebuilt);
             return true;
         } catch (Exception e) {
             plugin.dbg("Anti-Xray tile entity strip error: " + e.getMessage());

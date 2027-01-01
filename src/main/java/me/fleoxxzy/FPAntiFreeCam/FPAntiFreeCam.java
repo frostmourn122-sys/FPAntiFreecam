@@ -422,6 +422,13 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         // instead of a long stack trace.
         try {
             chunkListener = new ChunkListener(this);
+            // Review M2b: tile-entity stripping depends on the Column API; warn
+            // loudly when it doesn't work on this PacketEvents build.
+            if (!ChunkListener.selfTestTileStripping()) {
+                getLogger().severe("[FPAntiFreeCam] Tile-entity stripping self-test failed on this PacketEvents"
+                        + " version. Chests and other block entities under the fill may show through."
+                        + " Update PacketEvents.");
+            }
         } catch (LinkageError e) {
             getLogger().severe("[FPAntiFreeCam] Your PacketEvents is too old for this version. Update PacketEvents to 2.15.1 or newer (RaycastedAntiESP requires 2.15.1). ("
                     + e.getClass().getSimpleName() + ": " + e.getMessage() + ")");
