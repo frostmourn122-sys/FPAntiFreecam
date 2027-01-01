@@ -30,7 +30,7 @@ It works on the packets the server sends, so nothing in your world is changed. T
 - **Ores** are sent as stone, deepslate or netherrack until the player has a clear line of sight to them. An X-Ray pack shows nothing but rock.
 
 ## Requirements
-- **[PacketEvents 2.11.0 or newer](https://modrinth.com/plugin/packetevents)**
+- **[PacketEvents 2.15.1 or newer](https://modrinth.com/plugin/packetevents)**
 - Spigot, Paper, Purpur or Folia, 1.19 – 26.3
 - Java 17 or newer
 

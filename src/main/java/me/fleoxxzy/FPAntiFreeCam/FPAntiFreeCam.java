@@ -423,7 +423,7 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         try {
             chunkListener = new ChunkListener(this);
         } catch (LinkageError e) {
-            getLogger().severe("[FPAntiFreeCam] Your PacketEvents is too old for this version. Update PacketEvents to 2.11.0 or newer. ("
+            getLogger().severe("[FPAntiFreeCam] Your PacketEvents is too old for this version. Update PacketEvents to 2.15.1 or newer (RaycastedAntiESP requires 2.15.1). ("
                     + e.getClass().getSimpleName() + ": " + e.getMessage() + ")");
             getServer().getPluginManager().disablePlugin(this);
             return;
