@@ -228,6 +228,12 @@ public final class SmartFillReveal implements Listener {
         states.clear();
     }
 
+    /** S59: squared distance within which sub-cell grace still counts. */
+    private long graceNearSq() {
+        long d = (long) Math.max(revealRadius, (int) SIGHT_SUBCELL_DISTANCE) + 16;
+        return d * d;
+    }
+
     public int getRevealRadius() { return revealRadius; }
     public int getLookDistance() { return lookDistance; }
     public boolean isSightEnabled() { return sightEnabled; }
@@ -280,7 +286,10 @@ public final class SmartFillReveal implements Listener {
         LongLongMap g = s.grace;
         if (g.isEmpty()) return false;
         long now = System.currentTimeMillis();
-        long t = g.get(sub);
+        // S59: sub-cell grace only near the player. Pockets left far behind
+        // (what they saw on the way) no longer stay real for freecam; far
+        // section grace stays so distant views don't flicker when turning.
+        long t = distSq <= graceNearSq() ? g.get(sub) : LongLongMap.MISSING;
         if (t != LongLongMap.MISSING && now - t <= ttl) return true;
         t = g.get(sec);
         return t != LongLongMap.MISSING && now - t <= ttl;
@@ -882,6 +891,11 @@ public final class SmartFillReveal implements Listener {
         // padding covers, which left masked patches on far cavern walls.
         // Those sub-cells get two sub-cells of padding.
         LongSet rawFar = new LongSet(1024);
+        // S59: the cell a ray stops in (the wall it hits) is kept but not
+        // padded; padding it revealed rock behind the wall and left floating
+        // clumps for freecam. Air the ray crossed is still padded, which
+        // covers the walls around it.
+        LongSet hits = new LongSet(1024);
         LongSet far = new LongSet(256);
         long[] last = { Long.MIN_VALUE, Long.MIN_VALUE };
         int[] budget = { sightBudget };
@@ -898,7 +912,8 @@ public final class SmartFillReveal implements Listener {
                             // The cell a ray stops in is the surface the player sees: recorded too.
                             if (t <= SIGHT_SUBCELL_DISTANCE) {
                                 long k = subKey(x >> 2, y >> 2, z >> 2);
-                                if (k != last[0]) { (t <= SIGHT_WIDE_PAD_DISTANCE ? raw : rawFar).add(k); last[0] = k; }
+                                if (blocks) hits.add(k);
+                                else if (k != last[0]) { (t <= SIGHT_WIDE_PAD_DISTANCE ? raw : rawFar).add(k); last[0] = k; }
                             } else {
                                 long k = sectionKey(x >> 4, y >> 4, z >> 4);
                                 if (k != last[1]) { far.add(k); last[1] = k; }
@@ -913,7 +928,7 @@ public final class SmartFillReveal implements Listener {
         }
 
         // Pad by one sub-cell: neighbouring rays are up to ~2 blocks apart at 48.
-        LongSet near = new LongSet(Math.max(64, raw.size() * 8 + rawFar.size() * 27));
+        LongSet near = new LongSet(Math.max(64, raw.size() * 8 + rawFar.size() * 27 + hits.size()));
         final int ceilSub = ceilingY >> 2;
         for (int pass = 0; pass < 2; pass++) {
             final int pad = pass == 0 ? 1 : 2;
@@ -926,6 +941,7 @@ public final class SmartFillReveal implements Listener {
                 }
             });
         }
+        hits.forEach(near::add);
 
         Sight next = new Sight(near, far, world.getUID(), ex, ey, ez,
                 look.getX(), look.getY(), look.getZ(), budgetHit, now);
