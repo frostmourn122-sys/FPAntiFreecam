@@ -328,7 +328,23 @@ public final class FreecamDetector implements PacketListener {
                 if (world.getBlockAt(x, y, z).getType().isOccluding()) return new Location(world, x, y, z);
             } catch (Throwable ignored) {}
         }
+        // Review L6: RaycastedAntiESP cancels tile-entity block changes farther
+        // than its always-show radius (8 by default) and sends stone instead,
+        // so a sign at the bottom of the world never reaches the client and the
+        // editor can't open. With RaycastedAntiESP installed, keep the sign
+        // within that radius: 6 below the feet is about 7 blocks from the eyes.
+        if (raycastedAntiEspEnabled()) {
+            return new Location(world, x, Math.max(min, feet - 6), z);
+        }
         return new Location(world, x, min, z);
+    }
+
+    private static boolean raycastedAntiEspEnabled() {
+        try {
+            return Bukkit.getPluginManager().isPluginEnabled("RaycastedAntiESP");
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     // Paper 1.21.x+ has Player#openVirtualSign(Position, Side). The jar is
