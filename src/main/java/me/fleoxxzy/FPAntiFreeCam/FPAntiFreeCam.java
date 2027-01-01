@@ -1177,7 +1177,6 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         Runnable check = () -> {
             int passNo = pass[0]++;
             int phase = passNo & 1;
-            int index = 0;
             raycastPassId.set(passNo);
             if (smartFillReveal != null) smartFillReveal.newPass();
             // Review C2: start at a different player each pass, so when the
@@ -1186,8 +1185,9 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
             int n = online.size();
             int start = n == 0 ? 0 : Math.floorMod(passNo * 7, n);
             for (int i = 0; i < n; i++) {
-                Player p = online.get((start + i) % n);
-                boolean entitiesNow = entities && (index++ & 1) == phase;
+                int index = (start + i) % n;
+                Player p = online.get(index);
+                boolean entitiesNow = entities && (index & 1) == phase; // by list slot, so rotation keeps every-other-pass
                 boolean freecam = (raycastEnabled || feedLookCone)
                         && isWorldProtected(p.getWorld().getName()) && !hasBypassThrottled(p);
                 // Anti-Xray has its own per-world config, so it isn't tied to
