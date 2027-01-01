@@ -1,1 +1,6 @@
+plugins {
+    // Lets Gradle download the Java 17 toolchain when it is not installed (review: build fails without a local JDK 17).
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
 rootProject.name = 'FPAntiFreeCam'
