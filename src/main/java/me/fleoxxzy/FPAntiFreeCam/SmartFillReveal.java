@@ -37,8 +37,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *       around it (the walls you can see and a bit behind them). Stored as
  *       4×4×4 sub-cells. Rock between caves stays hidden, so a base behind a
  *       5+ block wall is no longer revealed just for being within 28 blocks.
- *       Out of budget (huge cavern) or an unreadable chunk: the old sphere
- *       applies there. When unsure, reveal.</li>
+ *       Out of budget (huge cavern): what the fill reached so far, its open
+ *       frontier included, and the sight sweep covers the rest. An unreadable
+ *       chunk (not loaded yet) stays masked and the fill runs again soon.
+ *       Rock is never revealed just for being within reveal-radius.</li>
  *   <li><b>Line of sight</b>: the sweep marks the sub-cells along each ray and
  *       the one it stops in, padded by one sub-cell, up to 48 blocks. Farther
  *       out the rays are spread too thin for that, so whole sections.</li>
@@ -88,7 +90,7 @@ public final class SmartFillReveal implements Listener {
     private static final double SIGHT_SUBCELL_DISTANCE = 48.0;
 
     // ── Connected-air flood fill ─────────────────────────────────────────
-    /** Cells read per flood fill. Past this the rest of reveal-radius falls back to the sphere. */
+    /** Cells read per flood fill. Past this the fill keeps what it reached (partial). */
     private static final int FILL_BUDGET = 40_000;
     /** NEW (terrain protection): blocks read walking up to the sky per fill. Past this it counts as open. */
     private static final int SKY_READ_BUDGET = 20_000;
@@ -98,8 +100,10 @@ public final class SmartFillReveal implements Listener {
     public static final int SKY_NOT_READY = Integer.MAX_VALUE;
     /** Re-fill once the eye moved this far (squared, in blocks). */
     private static final int FILL_MOVE_THRESHOLD_SQ = 2 * 2;
-    /** Same, for a fill that ran out of budget (whole sphere revealed). */
-    private static final int SPHERE_MOVE_THRESHOLD_SQ = 8 * 8;
+    /** S48: same, for a partial fill (ran out of budget). Costly to redo, so a bit further. */
+    private static final int PARTIAL_MOVE_THRESHOLD_SQ = 4 * 4;
+    /** S48: a fill that met an unreadable chunk runs again after this long. */
+    private static final long UNREAD_RETRY_MS = 500L;
     /**
      * Review M4: fills per 5-tick pass are limited by time, not by a fixed 8.
      * The budget is per thread, so on Folia each region thread gets its own
@@ -125,8 +129,8 @@ public final class SmartFillReveal implements Listener {
     /** One connected-air result. Immutable once published. */
     private static final class Fill {
         final LongSet cells;          // sub-cell keys: reached air + 2-block shell + near radius
-        final LongSet sphereChunks;   // chunk columns the fill couldn't read: sphere applies there
-        final boolean sphereAll;      // budget ran out: sphere applies everywhere
+        final LongSet unreadChunks;   // S48: chunk columns the fill couldn't read (stay masked, retry soon)
+        final boolean partial;        // S48: budget ran out, cells hold only what was reached
         final UUID worldId;
         final int ox, oy, oz;         // eye cell the fill started from
         final long computedAt;
@@ -143,9 +147,9 @@ public final class SmartFillReveal implements Listener {
         int[] chunkAirTop;
         int ccx0, ccz0;
 
-        Fill(LongSet cells, LongSet sphereChunks, boolean sphereAll, UUID worldId,
+        Fill(LongSet cells, LongSet unreadChunks, boolean partial, UUID worldId,
              int ox, int oy, int oz, long computedAt) {
-            this.cells = cells; this.sphereChunks = sphereChunks; this.sphereAll = sphereAll;
+            this.cells = cells; this.unreadChunks = unreadChunks; this.partial = partial;
             this.worldId = worldId; this.ox = ox; this.oy = oy; this.oz = oz;
             this.computedAt = computedAt;
         }
@@ -256,9 +260,8 @@ public final class SmartFillReveal implements Listener {
         if (f == null) {
             if (inSphere) return true;
         } else {
-            if (inSphere && (f.sphereAll || (!f.sphereChunks.isEmpty()
-                    && f.sphereChunks.contains(columnKey(bX >> 4, bZ >> 4))))) return true;
-            // 2. Connected air + shell.
+            // 2. Connected air + shell. S48: a partial fill or an unreadable
+            // chunk no longer falls back to the sphere through rock.
             if (f.cells.contains(subKey(bX >> 2, bY >> 2, bZ >> 2))) return true;
         }
         if (s == null) return false;
@@ -296,9 +299,8 @@ public final class SmartFillReveal implements Listener {
         State s = states.get(playerId);
         Fill f = s != null ? s.fill : null;
         long sub = subKey(sx, sy, sz);
-        if (f == null || f.sphereAll || (!f.sphereChunks.isEmpty()
-                && f.sphereChunks.contains(columnKey(sx >> 2, sz >> 2)))) {
-            // Sphere: only if the whole sub-cell is well inside it, so a small
+        if (f == null) {
+            // No fill yet, sphere: only if the whole sub-cell is well inside it, so a small
             // step back before the re-send arrives doesn't mask it again.
             if (farthestSq(sx, sy, sz, pBX, pBY, pBZ) <= sq(revealRadius - 2)) return true;
         }
@@ -355,11 +357,12 @@ public final class SmartFillReveal implements Listener {
         boolean wantSky = plugin.isTerrainProtectionWorld(world) && plugin.isTerrainCheckPending(id);
         if (prev != null && prev.worldId.equals(world.getUID()) && !s.dirty) {
             int mx = ex - prev.ox, my = ey - prev.oy, mz = ez - prev.oz;
-            // IMPROVEMENT: a fill that ran out of budget reveals the whole
-            // sphere around the live position, so moving doesn't change it.
-            // It is kept until the player moved 8 blocks instead of 2.
-            int moveSq = prev.sphereAll ? SPHERE_MOVE_THRESHOLD_SQ : FILL_MOVE_THRESHOLD_SQ;
+            // S48: a partial fill (huge cavern) is costly to redo, so it is
+            // kept until the player moved 4 blocks instead of 2.
+            int moveSq = prev.partial ? PARTIAL_MOVE_THRESHOLD_SQ : FILL_MOVE_THRESHOLD_SQ;
             boolean fresh = mx * mx + my * my + mz * mz < moveSq && now - prev.computedAt < SIGHT_MAX_AGE_MS;
+            // S48: chunks it couldn't read stay masked; look again once they may have loaded.
+            if (fresh && !prev.unreadChunks.isEmpty() && now - prev.computedAt >= UNREAD_RETRY_MS) fresh = false;
             // Join check not answered yet (chunks around still loading): try again once a second.
             if (fresh && wantSky && !prev.skyChecked && now - prev.computedAt >= SKY_RETRY_MS) fresh = false;
             if (fresh) return;
@@ -448,7 +451,7 @@ public final class SmartFillReveal implements Listener {
         int[] queue = buf.queue;
         int head = 0, tail = 0;
         int budget = FILL_BUDGET;
-        boolean sphereAll = false;
+        boolean partial = false;
 
         // Chunk readability cache: R ≤ 48 spans at most 7 chunks per axis.
         final int ccx0 = (ox - R) >> 4, ccz0 = (oz - R) >> 4;
@@ -458,7 +461,7 @@ public final class SmartFillReveal implements Listener {
         // (FastBlockReader, same as the sight rays) instead of World#getType.
         Object level = FastBlockReader.AVAILABLE ? FastBlockReader.level(world) : null;
         Object[] chunks = level != null ? new Object[9 * 9] : null;
-        LongSet sphereChunks = null;
+        LongSet unreadChunks = null;
         // NEW (terrain protection): per-column surface height, read on first use.
         int[] skyY = null;
         boolean skySeen = false;
@@ -539,13 +542,16 @@ public final class SmartFillReveal implements Listener {
                     st = ok ? (byte) 1 : (byte) 2;
                     chunkState[ci] = st;
                     if (!ok) {
-                        if (sphereChunks == null) sphereChunks = new LongSet(16);
-                        sphereChunks.add(columnKey(x >> 4, z >> 4));
+                        if (unreadChunks == null) unreadChunks = new LongSet(16);
+                        unreadChunks.add(columnKey(x >> 4, z >> 4));
                     }
                 }
                 if (st == 2) continue;
 
-                if (--budget < 0) { sphereAll = true; break outer; }
+                // S48: out of budget: keep what was reached. Cells still in
+                // the queue are reached air too (the open frontier), so they
+                // count; the sight sweep covers what lies past them.
+                if (--budget < 0) { partial = true; break outer; }
                 boolean blocks;
                 int known = -1;
                 Object state = null;
@@ -580,7 +586,7 @@ public final class SmartFillReveal implements Listener {
 
         // NEW (terrain protection): walk up from the top reached cell of every
         // column. A column is open if nothing that stops sight sits between
-        // it and the sky. Budget hit, a full sphere or an unreadable chunk
+        // it and the sky. Budget hit or an unreadable chunk
         // counts as open, so the real surface is sent when unsure. The
         // highest reached air is kept on every fill, so the fake floor can
         // follow a player digging up without looking for the sky again.
@@ -595,7 +601,7 @@ public final class SmartFillReveal implements Listener {
             int ci = (((ox + unpackX(c)) >> 4) - ccx0) * 9 + (((oz + unpackZ(c)) >> 4) - ccz0);
             if (ci >= 0 && ci < chunkAir.length && y > chunkAir[ci]) chunkAir[ci] = y;
         }
-        if (checkSky && !sphereAll && !skySeen && tail > 0) {
+        if (checkSky && !partial && !skySeen && tail > 0) {
             int[] colTop = buf.colTop;
             if (colTop.length < D * D) buf.colTop = colTop = new int[D * D];
             Arrays.fill(colTop, 0, D * D, Integer.MIN_VALUE);
@@ -684,9 +690,9 @@ public final class SmartFillReveal implements Listener {
             }
         }
 
-        Fill out = finish(new Fill(cells, sphereChunks != null ? sphereChunks : LongSet.EMPTY, sphereAll,
-                world.getUID(), ox, oy, oz, now), skyOpen || sphereChunks != null, airTop,
-                checkSky && sphereChunks == null); // unloaded chunks nearby: not an answer yet
+        Fill out = finish(new Fill(cells, unreadChunks != null ? unreadChunks : LongSet.EMPTY, partial,
+                world.getUID(), ox, oy, oz, now), skyOpen || unreadChunks != null, airTop,
+                checkSky && unreadChunks == null); // unloaded chunks nearby: not an answer yet
         out.chunkAirTop = chunkAir;
         out.ccx0 = ccx0;
         out.ccz0 = ccz0;
@@ -727,7 +733,7 @@ public final class SmartFillReveal implements Listener {
         if (f == null || !f.skyChecked || !f.worldId.equals(worldId)) return SKY_NOT_READY;
         int dx = ex - f.ox, dy = ey - f.oy, dz = ez - f.oz;
         if (dx * dx + dy * dy + dz * dz > 16) return SKY_NOT_READY;
-        if (f.skyOpen || f.sphereAll) return Integer.MIN_VALUE;
+        if (f.skyOpen || f.partial) return Integer.MIN_VALUE;
         return f.topY;
     }
 
@@ -740,7 +746,7 @@ public final class SmartFillReveal implements Listener {
     public int reachedAirTop(UUID playerId, UUID worldId) {
         State s = states.get(playerId);
         Fill f = s != null ? s.fill : null;
-        if (f == null || f.sphereAll || !f.worldId.equals(worldId)) return Integer.MIN_VALUE;
+        if (f == null || f.partial || !f.worldId.equals(worldId)) return Integer.MIN_VALUE;
         return f.topY;
     }
 
@@ -753,7 +759,7 @@ public final class SmartFillReveal implements Listener {
     public int[] reachedAirTops(UUID playerId, UUID worldId, int pcx, int pcz) {
         State s = states.get(playerId);
         Fill f = s != null ? s.fill : null;
-        if (f == null || f.sphereAll || f.chunkAirTop == null || !f.worldId.equals(worldId)) return null;
+        if (f == null || f.partial || f.chunkAirTop == null || !f.worldId.equals(worldId)) return null;
         int[] out = new int[81];
         for (int dx = -4; dx <= 4; dx++) {
             for (int dz = -4; dz <= 4; dz++) {
@@ -1140,12 +1146,12 @@ public final class SmartFillReveal implements Listener {
 
     /** IMPROVEMENT: two short, readable rows for /fpac stats (reveal, sight). */
     public String[] statsRows() {
-        int fillCells = 0, sphere = 0, graceEntries = 0, sightCells = 0, sightSections = 0, sightPlayers = 0;
+        int fillCells = 0, partial = 0, graceEntries = 0, sightCells = 0, sightSections = 0, sightPlayers = 0;
         for (State s : states.values()) {
             Fill f = s.fill;
             if (f != null) {
                 fillCells += f.cells.size();
-                if (f.sphereAll) sphere++;
+                if (f.partial) partial++;
             }
             graceEntries += s.grace.size();
             Sight si = s.sight;
@@ -1157,7 +1163,7 @@ public final class SmartFillReveal implements Listener {
         }
         String reveal = "&f" + revealRadius + " &7radius &8· &f" + nearRadius + " &7near &8· &f"
                 + states.size() + " &7players &8· &f" + fillCells + " &7sub-cells"
-                + (sphere > 0 ? " &8· &e" + sphere + " &7sphere" : "")
+                + (partial > 0 ? " &8· &e" + partial + " &7partial" : "")
                 + " &8· &f" + graceEntries + " &7grace &8(" + (recentlyRevealedTtlMs / 1000) + "s)";
         String sight = sightEnabled
                 ? "&f" + sightPlayers + " &7players &8· &f" + sightCells + " &7sub-cells &8· &f" + sightSections
