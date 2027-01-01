@@ -435,6 +435,8 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         if (EntityRemoveListener.isSupported()) {
             getServer().getPluginManager().registerEvents(new EntityRemoveListener(chunkListener, entityHider), this);
         }
+        // Review C3: keep the Smart Fill palette cache bounded.
+        getServer().getPluginManager().registerEvents(new SmartFillCacheListener(chunkListener), this);
         registerCommands();
 
         enabledAt = System.currentTimeMillis();
@@ -2351,6 +2353,9 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         }
         cancelBackgroundTasks();
         if (chunkListener   != null) chunkListener.clearEntityCache();
+        // Review L5/C3: new sample-radius / palette size / ceiling must apply to every chunk.
+        // Every protected player gets a full refresh below, so no reveal state is lost.
+        if (chunkListener   != null && chunkListener.getSmartFill() != null) chunkListener.getSmartFill().clearAll();
         loadConfigValues();
         initReplacementBlock();
         if (antiXrayEngine != null) {
