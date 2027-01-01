@@ -991,6 +991,17 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
     // ═════════════════════════════════════════════════════════════════════
 
     public void handlePlayerInitialState(Player player, boolean immediateRefresh) {
+        handlePlayerInitialState(player, immediateRefresh, false);
+    }
+
+    /**
+     * @param chunksFollowEvent true on join and world change: the server sends
+     *        the chunks after this event, so the packet listener masks them with
+     *        the state set here and a full resend only repeats that work (review C1).
+     *        A resend then only happens when the cached state was different and
+     *        the chunks depend on it.
+     */
+    public void handlePlayerInitialState(Player player, boolean immediateRefresh, boolean chunksFollowEvent) {
         if (!isWorldProtected(player.getWorld().getName())) {
             boolean wasCached = playerHiddenState.remove(player.getUniqueId()) != null;
             if (wasCached && immediateRefresh) refreshFullView(player);
@@ -999,7 +1010,7 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
 
         boolean bypass     = hasBypass(player);
         boolean shouldHide = !bypass && player.getLocation().getY() >= protectionY;
-        playerHiddenState.put(player.getUniqueId(), shouldHide);
+        Boolean previousHidden = playerHiddenState.put(player.getUniqueId(), shouldHide);
 
         // BUGFIX (1.5.4): Smart Fill used to be switched off for anyone who
         // joined or changed world underground, until they reached the
@@ -1013,7 +1024,29 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
                 + " Y=" + String.format("%.1f", player.getLocation().getY()));
 
         if (entityHider != null) entityHider.updateFor(player);
+        if (chunksFollowEvent) {
+            // Review C1: no blanket 441-chunk resend on join / world change.
+            boolean stateChanged = previousHidden != null && previousHidden != shouldHide;
+            if (immediateRefresh && stateChanged && !chunksIgnoreHiddenState(player)) refreshFullView(player);
+            return;
+        }
         if (shouldHide || immediateRefresh) refreshFullView(player);
+    }
+
+    /**
+     * Review C1: after a teleport, only a short hop (same world, inside view
+     * distance) keeps the client's old chunks. A long teleport makes the server
+     * resend every chunk, already masked with the new state.
+     */
+    private void refreshAfterTeleport(Player player, Location from) {
+        if (chunksIgnoreHiddenState(player)) return;
+        Location now = player.getLocation();
+        if (from != null && from.getWorld() != null && from.getWorld().equals(now.getWorld())) {
+            int radiusBlocks = (PlatformUtil.viewDistance(player) + 1) * 16;
+            double dx = now.getX() - from.getX(), dz = now.getZ() - from.getZ();
+            if (dx * dx + dz * dz > (double) radiusBlocks * radiusBlocks) return;
+        }
+        refreshFullView(player);
     }
 
     public void refreshFullView(Player player) {
@@ -1713,7 +1746,7 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         // Update bypass cache on join (main thread — safe to call hasPermission)
         hasBypass(player);
         if (isWorldProtected(player.getWorld().getName())) {
-            handlePlayerInitialState(player, false);
+            handlePlayerInitialState(player, false, true);
         }
         // NEW (terrain protection): the only time a player is checked for being sealed in.
         terrainProtection.startCheck(player);
@@ -1842,7 +1875,7 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         hasBypass(player);
         if (entityHider != null) entityHider.updateFor(player);
         if (isWorldProtected(toWorld)) {
-            handlePlayerInitialState(player, true);
+            handlePlayerInitialState(player, true, true);
         } else {
             boolean wasHidden = playerHiddenState.remove(player.getUniqueId()) != null;
             if (wasHidden) refreshFullView(player);
@@ -1932,6 +1965,7 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
         if (!newHidden) {
             event.setCancelled(true);
             final var dest = to;
+            final Location teleportFrom = event.getFrom().clone();
             PlatformUtil.runForEntity(this, player, () -> {
                 if (!player.isOnline()) return;
                 playerHiddenState.put(id, false);
@@ -1963,12 +1997,13 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
                             // meaning entities near a teleport target were never touched.
                             // It also used to be skipped entirely on this (disarm) branch.
                             if (entityHider != null) entityHider.updateFor(player);
-                            refreshFullView(player);
+                            refreshAfterTeleport(player, teleportFrom);
                         }));
             });
         } else {
             event.setCancelled(true);
             final var dest = to;
+            final Location teleportFrom = event.getFrom().clone();
             PlatformUtil.runForEntity(this, player, () -> {
                 if (!player.isOnline()) return;
                 playerHiddenState.put(id, true);
@@ -1991,7 +2026,7 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
                             // must run after the teleport actually lands, not before, or it
                             // hides entities near the wrong (pre-teleport) location.
                             if (entityHider != null) entityHider.updateFor(player);
-                            refreshFullView(player);
+                            refreshAfterTeleport(player, teleportFrom);
                         }));
             });
         }
