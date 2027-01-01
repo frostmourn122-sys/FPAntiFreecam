@@ -39,10 +39,21 @@ public final class FoliaScheduler {
 
     private static final class PlayerQueue {
         final Queue<ChunkTask> tasks   = new ConcurrentLinkedQueue<>();
+        /** Review C1c: targeted column resends (reveals, protection changes), drained before ring tasks. */
+        final Queue<ChunkTask> priority = new ConcurrentLinkedQueue<>();
         /** Chunks already queued for this player, so overlapping requests don't re-send the same chunk. */
         final Set<Long>        pending = ConcurrentHashMap.newKeySet();
         final AtomicBoolean    draining = new AtomicBoolean();
+
+        boolean isEmpty() { return priority.isEmpty() && tasks.isEmpty(); }
+        ChunkTask poll() {
+            ChunkTask t = priority.poll();
+            return t != null ? t : tasks.poll();
+        }
     }
+
+    /** Review C1b: region-thread time one drain may spend; the rest waits for the next tick. */
+    private static final long DRAIN_BUDGET_NANOS = 2_000_000L;
 
     public FoliaScheduler(Plugin plugin) {
         this.plugin = plugin;
@@ -98,7 +109,7 @@ public final class FoliaScheduler {
         if (world == null) return;
         PlayerQueue q = queueFor(player.getUniqueId());
         for (long key : columnKeys) {
-            enqueue(q, world, (int) (key >> 32), (int) key);
+            enqueuePriority(q, world, (int) (key >> 32), (int) key);
         }
         startDrain(player, q);
     }
@@ -132,6 +143,12 @@ public final class FoliaScheduler {
         if (q.pending.add(key)) q.tasks.offer(new ChunkTask(world, cx, cz, key));
     }
 
+    private static void enqueuePriority(PlayerQueue q, World world, int cx, int cz) {
+        long key = ((long) cx << 32) | (cz & 0xFFFFFFFFL);
+        if (!q.pending.add(key) && !q.tasks.removeIf(t -> t.key == key)) return; // already up front
+        q.priority.offer(new ChunkTask(world, cx, cz, key));
+    }
+
     private void startDrain(Player player, PlayerQueue q) {
         if (!q.draining.compareAndSet(false, true)) return; // a drain loop is already running
         scheduleDrain(player.getUniqueId(), q, false);
@@ -160,8 +177,9 @@ public final class FoliaScheduler {
         }
 
         int sent = 0;
-        while (sent < maxPerPlayerPerTick) {
-            ChunkTask t = q.tasks.poll();
+        long deadline = System.nanoTime() + DRAIN_BUDGET_NANOS;
+        while (sent < maxPerPlayerPerTick && System.nanoTime() < deadline) {
+            ChunkTask t = q.poll();
             if (t == null) break;
             q.pending.remove(t.key);
             if (!sender.shouldSend(player, t.world, t.cx, t.cz)) continue;
@@ -174,10 +192,10 @@ public final class FoliaScheduler {
             }
         }
 
-        if (q.tasks.isEmpty()) {
+        if (q.isEmpty()) {
             q.draining.set(false);
             // Re-check: something may have been queued between poll() and set(false).
-            if (!q.tasks.isEmpty() && q.draining.compareAndSet(false, true)) {
+            if (!q.isEmpty() && q.draining.compareAndSet(false, true)) {
                 scheduleDrain(id, q, true);
             }
         } else {

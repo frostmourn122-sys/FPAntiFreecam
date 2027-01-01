@@ -282,10 +282,12 @@ anti-cheat:
 
 # ── Performance ──────────────────────────────────────────────────────
 performance:
-  # Paper/Spigot: max chunks refreshed per tick (1-500).
+  # Paper/Spigot: max chunks refreshed per tick in total (1-500). Players
+  # take turns, and a tick also stops after 2 ms of refresh work.
   max-chunks-per-tick: 40
 
-  # Folia: max chunks re-sent to one player per tick (1-64).
+  # Max chunks re-sent to one player per tick (1-64). Folia: per player on
+  # its own region. Paper/Spigot: each player's share of the total above.
   max-chunks-per-player-per-tick: 8
 
   # Near protection-y, refresh a big radius at once so real blocks never flash.
