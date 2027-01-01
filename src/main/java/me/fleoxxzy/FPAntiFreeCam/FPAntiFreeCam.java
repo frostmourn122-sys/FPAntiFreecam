@@ -1233,6 +1233,15 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
      * start player rotates every pass.
      */
     private static final long RAYCAST_BUDGET_NANOS_PER_PASS = 8_000_000L;
+
+    // Review L5: allocated once; rayTraceBlocks copies the direction before using it.
+    private static final Vector RAY_UP = new Vector(0, 1, 0);
+    private static final Vector[] RAY_DIAGONALS = {
+            new Vector( 0.5, 1,  0.5).normalize(),
+            new Vector(-0.5, 1,  0.5).normalize(),
+            new Vector( 0.5, 1, -0.5).normalize(),
+            new Vector(-0.5, 1, -0.5).normalize()
+    };
     private final java.util.concurrent.atomic.AtomicInteger raycastPassId = new java.util.concurrent.atomic.AtomicInteger();
     private final ThreadLocal<long[]> raycastBudget = ThreadLocal.withInitial(() -> new long[] {-1L, 0L});
 
@@ -1334,6 +1343,12 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
             if (bedrockSupport != null) bedrockSupport.periodicCleanup();
             if (chunkListener != null) chunkListener.pruneStaleCache();
             if (smartFillReveal != null) smartFillReveal.pruneRecentlyRevealed();
+            // Review L3: Netty packets racing PlayerQuitEvent can recreate per-player maps.
+            java.util.function.Predicate<UUID> online = id -> Bukkit.getPlayer(id) != null;
+            if (chunkListener != null) chunkListener.pruneOffline(online);
+            if (antiXrayEngine != null) antiXrayEngine.pruneOffline(online);
+            if (terrainProtection != null) terrainProtection.pruneOffline(online);
+            manualBypass.removeIf(id -> !online.test(id)); // review L5: never cleared on quit
         }, 1200L, 1200L); // every 60 s
     }
 
@@ -1763,20 +1778,14 @@ public final class FPAntiFreeCam extends JavaPlugin implements Listener, Command
 
             // Vertical ray (always checked)
             RayTraceResult rt = player.getWorld().rayTraceBlocks(
-                    eye, new Vector(0, 1, 0), distUp,
+                    eye, RAY_UP, distUp,
                     FluidCollisionMode.NEVER, true);
             if (rt == null) return true; // clear vertical path – arm protection
 
             // NEW: additional diagonal rays when multi-directional is enabled
             if (raycastMultiDirectional) {
                 double diagDist = distUp * 1.41; // ~√2 scale for 45° diagonals
-                Vector[] diagonals = {
-                    new Vector( 0.5, 1,  0.5).normalize(),
-                    new Vector(-0.5, 1,  0.5).normalize(),
-                    new Vector( 0.5, 1, -0.5).normalize(),
-                    new Vector(-0.5, 1, -0.5).normalize()
-                };
-                for (Vector diagDir : diagonals) {
+                for (Vector diagDir : RAY_DIAGONALS) {
                     RayTraceResult diagRt = player.getWorld().rayTraceBlocks(
                             eye, diagDir, diagDist,
                             FluidCollisionMode.NEVER, true);

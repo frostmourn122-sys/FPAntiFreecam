@@ -591,6 +591,11 @@ public final class AntiXrayEngine {
     }
 
     /** Client dropped every chunk (RESPAWN / JOIN_GAME / world change) or quit. */
+    /** Review L3: state recreated by a chunk packet after the player quit. */
+    public void pruneOffline(java.util.function.Predicate<UUID> online) {
+        players.keySet().removeIf(id -> !online.test(id));
+    }
+
     public void cleanupPlayer(UUID id) {
         players.remove(id);
     }

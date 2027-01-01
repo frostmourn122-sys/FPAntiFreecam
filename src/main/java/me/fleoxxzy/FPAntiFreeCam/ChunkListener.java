@@ -25,6 +25,11 @@ import com.github.retrooper.packetevents.protocol.entity.type.EntityType;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
 import com.github.retrooper.packetevents.protocol.player.UserProfile;
 import com.github.retrooper.packetevents.util.Vector3d;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerJoinGame;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerRespawn;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerHurtAnimation;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDamageEvent;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBlockBreakAnimation;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityAnimation;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityEffect;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityEquipment;
@@ -209,6 +214,9 @@ public final class ChunkListener implements PacketListener {
         s.add(PacketType.Play.Server.UPDATE_ATTRIBUTES);
         s.add(PacketType.Play.Server.SET_PASSENGERS);
         s.add(PacketType.Play.Server.ENTITY_SOUND_EFFECT);
+        // Review L4: both carry the ID of an entity FP hid.
+        s.add(PacketType.Play.Server.DAMAGE_EVENT);
+        s.add(PacketType.Play.Server.HURT_ANIMATION);
         ENTITY_PACKETS = s;
     }
 
@@ -227,6 +235,7 @@ public final class ChunkListener implements PacketListener {
         s.add(PacketType.Play.Server.UPDATE_LIGHT); // NEW (1.5.4): light exploit
         s.add(PacketType.Play.Server.BLOCK_ENTITY_DATA);
         s.add(PacketType.Play.Server.BLOCK_ACTION);
+        s.add(PacketType.Play.Server.BLOCK_BREAK_ANIMATION); // review L4: cracks at an exact position, sent within 32 blocks
         s.add(PacketType.Play.Server.EFFECT);
         s.add(PacketType.Play.Server.SOUND_EFFECT);
         s.add(PacketType.Play.Server.NAMED_SOUND_EFFECT);
@@ -394,6 +403,7 @@ public final class ChunkListener implements PacketListener {
             return;
         }
         if (type == PacketType.Play.Server.RESPAWN || type == PacketType.Play.Server.JOIN_GAME) {
+            recordClientDimension(event, uuid, type);
             maskedChunks.remove(uuid); // client drops every chunk on respawn/world change
             flatMaskedChunks.remove(uuid);
             plugin.forgetTerrainProtection(uuid); // NEW (terrain protection): worked out again at the new spot
@@ -432,6 +442,14 @@ public final class ChunkListener implements PacketListener {
         }
 
         World world = player.getWorld();
+        // Review L2: a chunk still queued from the previous dimension would be
+        // masked with this world's min-y and void-y (64 blocks off between
+        // Nether and Overworld). The client drops it at RESPAWN anyway.
+        if (type == PacketType.Play.Server.CHUNK_DATA && world != null && isFromOtherDimension(event, uuid, world)) {
+            event.setCancelled(true);
+            if (plugin.isDebug()) plugin.dbg("Dropped CHUNK_DATA from the previous dimension for " + player.getName());
+            return;
+        }
         // NEW: Anti-Xray has its own per-world config, so it has to run for
         // block packets even where the freecam gate below returns early
         // (world not in worlds.list, or protection / Smart Fill off).
@@ -488,6 +506,8 @@ public final class ChunkListener implements PacketListener {
             handleUpdateLight(event, player);
         } else if (type == PacketType.Play.Server.BLOCK_ACTION) {
             handleBlockAction(event, player);
+        } else if (type == PacketType.Play.Server.BLOCK_BREAK_ANIMATION) {
+            handleBreakAnimation(event, player);
         } else if (type == PacketType.Play.Server.EFFECT) {
             handleEffect(event, player);
         } else if (type == PacketType.Play.Server.SOUND_EFFECT
@@ -1977,6 +1997,20 @@ public final class ChunkListener implements PacketListener {
         }
     }
 
+    /** Review L4: break cracks on a hidden block give away where someone is mining. */
+    private void handleBreakAnimation(PacketSendEvent event, Player player) {
+        plugin.incrementPacketsProcessed();
+        try {
+            Vector3i pos = new WrapperPlayServerBlockBreakAnimation(event).getBlockPosition();
+            if (pos == null) return;
+            if (cancelIfShouldHide(event, player, pos.getY(), pos.getX(), pos.getZ())) {
+                if (plugin.isDebug()) plugin.dbg("BLOCK_BREAK_ANIMATION cancelled at " + pos + " for " + player.getName());
+            }
+        } catch (Exception e) {
+            plugin.dbg("BLOCK_BREAK_ANIMATION error: " + e.getMessage());
+        }
+    }
+
     /** Block break particles, chest smoke, piston effects, etc. */
     private void handleEffect(PacketSendEvent event, Player player) {
         plugin.incrementPacketsProcessed();
@@ -2155,6 +2189,10 @@ public final class ChunkListener implements PacketListener {
                 id = new WrapperPlayServerSetPassengers(event).getEntityId();
             } else if (type == PacketType.Play.Server.ENTITY_SOUND_EFFECT) {
                 id = new WrapperPlayServerEntitySoundEffect(event).getEntityId();
+            } else if (type == PacketType.Play.Server.DAMAGE_EVENT) {
+                id = new WrapperPlayServerDamageEvent(event).getEntityId();
+            } else if (type == PacketType.Play.Server.HURT_ANIMATION) {
+                id = new WrapperPlayServerHurtAnimation(event).getEntityId();
             } else {
                 return;
             }
@@ -2646,7 +2684,46 @@ public final class ChunkListener implements PacketListener {
     }
 
     /** Drops all per-player tracking (call on quit). */
+    /** Review L2: min-y (high 32 bits) and height (low 32 bits) the client was last told, from JOIN_GAME / RESPAWN. */
+    private final Map<UUID, Long> clientDimension = new ConcurrentHashMap<>();
+
+    private void recordClientDimension(PacketSendEvent event, UUID uuid, PacketType.Play.Server type) {
+        try {
+            com.github.retrooper.packetevents.protocol.world.dimension.DimensionType dim =
+                    type == PacketType.Play.Server.RESPAWN
+                            ? new WrapperPlayServerRespawn(event).getDimensionType()
+                            : new WrapperPlayServerJoinGame(event).getDimensionType();
+            if (dim == null) { clientDimension.remove(uuid); return; }
+            clientDimension.put(uuid, ((long) dim.getMinY() << 32) | (dim.getHeight() & 0xFFFFFFFFL));
+        } catch (Exception e) {
+            clientDimension.remove(uuid); // unknown: fall back to the section-count check
+        }
+    }
+
+    private boolean isFromOtherDimension(PacketSendEvent event, UUID uuid, World world) {
+        int minY = world.getMinHeight();
+        int height = world.getMaxHeight() - minY;
+        Long told = clientDimension.get(uuid);
+        if (told != null) return (int) (told >> 32) != minY || (int) (long) told != height;
+        // Not told (e.g. after a reload): compare the section count, which costs a decode.
+        try {
+            Column column = new WrapperPlayServerChunkData(event).getColumn();
+            BaseChunk[] sections = column != null ? column.getChunks() : null;
+            return sections != null && sections.length * 16 != height;
+        } catch (Exception e) {
+            return false; // the handlers fail closed on unreadable chunks
+        }
+    }
+
+    /** Review L3: drops per-player state a Netty packet recreated after the player quit. */
+    public void pruneOffline(java.util.function.Predicate<UUID> online) {
+        maskedChunks.keySet().removeIf(id -> !online.test(id));
+        flatMaskedChunks.keySet().removeIf(id -> !online.test(id));
+        clientDimension.keySet().removeIf(id -> !online.test(id));
+    }
+
     public void cleanupPlayer(UUID id) {
+        clientDimension.remove(id);
         maskedChunks.remove(id);
         flatMaskedChunks.remove(id);
     }

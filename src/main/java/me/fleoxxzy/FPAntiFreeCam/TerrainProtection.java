@@ -308,6 +308,14 @@ final class TerrainProtection {
         if (states.remove(id) != null) versions.merge(id, 1, Integer::sum);
     }
 
+    /** Review L3: state recreated on Netty after the player quit. */
+    void pruneOffline(java.util.function.Predicate<UUID> online) {
+        states.keySet().removeIf(id -> !online.test(id));
+        pending.keySet().removeIf(id -> !online.test(id));
+        versions.keySet().removeIf(id -> !online.test(id));
+        faked.keySet().removeIf(id -> !online.test(id));
+    }
+
     void cleanupPlayer(UUID id) {
         states.remove(id);
         pending.remove(id);
