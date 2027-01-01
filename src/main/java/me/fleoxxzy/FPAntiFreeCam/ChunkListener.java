@@ -586,7 +586,7 @@ public final class ChunkListener implements PacketListener {
         try {
             wrapper = new WrapperPlayServerChunkData(event);
         } catch (Exception e) {
-            plugin.dbg("ChunkData wrapper error for " + player.getName() + ": " + e.getMessage());
+            failClosed(event, player, "ChunkData wrapper", e);
             return;
         }
 
@@ -596,7 +596,7 @@ public final class ChunkListener implements PacketListener {
             column   = wrapper.getColumn();
             sections = column != null ? column.getChunks() : null;
         } catch (Exception e) {
-            plugin.dbg("Column access error: " + e.getMessage());
+            failClosed(event, player, "Column access", e);
             return;
         }
 
@@ -662,7 +662,14 @@ public final class ChunkListener implements PacketListener {
                                     modified = true;
                                     dirty[si] = true;
                                 }
-                            } catch (Exception ignored) {}
+                            } catch (Exception e) {
+                                // Review M2a: fail closed, the block is hidden whatever broke.
+                                if (forceSet(section, lx, ly, lz, replacement)) {
+                                    replacedCount++;
+                                    modified = true;
+                                    dirty[si] = true;
+                                }
+                            }
                         }
                     }
                 }
@@ -848,7 +855,23 @@ public final class ChunkListener implements PacketListener {
                             modified = true;
                             subMasks[Math.min(si, 63)] |= 1L << ((lx >> 2) | (ly >> 2) << 2 | (lz >> 2) << 4);
                             markReplaced(replacedBits, si, lx, ly, lz);
-                        } catch (Exception ignored) {}
+                        } catch (Exception e) {
+                            // Review M2a: fail closed. A block we couldn't decide on is
+                            // filled, never left real. Inside the player's near radius a
+                            // wrong fill is a visible glitch; outside it a real block is a leak.
+                            WrappedBlockState safe;
+                            try {
+                                safe = smartFill.getDefaultState(worldName, worldY);
+                            } catch (Exception e2) {
+                                safe = null;
+                            }
+                            if (safe != null && forceSet(section, lx, ly, lz, safe)) {
+                                replacedCount++;
+                                modified = true;
+                                subMasks[Math.min(si, 63)] |= 1L << ((lx >> 2) | (ly >> 2) << 2 | (lz >> 2) << 4);
+                                markReplaced(replacedBits, si, lx, ly, lz);
+                            }
+                        }
                     }
                 }
             }
@@ -1267,6 +1290,43 @@ public final class ChunkListener implements PacketListener {
     }
 
     // ── Light (NEW 1.5.4) ─────────────────────────────────────────────────
+
+    /** Review M2a: sets one block, swallowing a second failure. True if it was set. */
+    private static boolean forceSet(BaseChunk section, int lx, int ly, int lz, WrappedBlockState state) {
+        try {
+            section.set(lx, ly, lz, state);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private final java.util.concurrent.atomic.AtomicLong lastFailClosedWarn = new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * Review M2a: a CHUNK_DATA we can't read at all is dropped instead of going
+     * out unmasked, when this player would get anything masked in it. The
+     * client shows the column as not loaded until its next resend. Warns at
+     * most once a minute.
+     */
+    private void failClosed(PacketSendEvent event, Player player, String what, Exception e) {
+        boolean masks;
+        try {
+            masks = plugin.isProtectionActive(player) || plugin.isSmartFillActiveFor(player);
+        } catch (Exception e2) {
+            masks = true;
+        }
+        plugin.dbg(what + " error for " + player.getName() + ": " + e.getMessage()
+                + (masks ? " (chunk dropped)" : ""));
+        if (!masks) return;
+        event.setCancelled(true);
+        long now = System.currentTimeMillis();
+        long last = lastFailClosedWarn.get();
+        if (now - last > 60_000L && lastFailClosedWarn.compareAndSet(last, now)) {
+            plugin.getLogger().warning("[FPAntiFreeCam] Dropped an unreadable chunk packet for "
+                    + player.getName() + " instead of sending it unmasked (" + what + ": " + e + ")");
+        }
+    }
 
     /** Review H4: isAirRevealed memoised per 4x4x4 sub-cell of the current section. */
     private static boolean subCellRevealed(byte[] memo, SmartFillReveal reveal, int lx, int ly, int lz,
