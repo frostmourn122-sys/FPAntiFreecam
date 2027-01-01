@@ -1973,7 +1973,7 @@ public final class ChunkListener implements PacketListener {
             // Players aren't in this cache: ENTITY_SOUND_EFFECT for a player
             // is their own sound and was never cancelled.
             if (!isPlayer) entityYCache.put(entityId, entityPos);
-            if (hider == null) return;
+            if (hider == null || !hider.isHidingActive()) return; // review H2
 
             UUID viewerId = player.getUniqueId();
             // Chunk mode relies on this to hide new entities in the zone, so
